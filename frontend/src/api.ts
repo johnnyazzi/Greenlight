@@ -4,7 +4,11 @@ export type Role = 'viewer' | 'tester' | 'lead' | 'admin'
 export type Status = 'untested' | 'passed' | 'failed' | 'blocked' | 'retest' | 'skipped'
 export type ResultStatus = Exclude<Status, 'untested'>
 
-export interface User { id: number; email: string; name: string; role: Role; is_active: boolean; created_at: string }
+export interface User {
+  id: number; email: string; name: string; role: Role; is_active: boolean; created_at: string
+  sso_linked: boolean; has_password: boolean; last_login_at: string | null
+}
+export interface AuthProviders { password_login: 'all' | 'admins' | 'off'; sso: { label: string; login_url: string } | null }
 export interface Stats {
   total: number; untested: number; passed: number; failed: number; blocked: number; retest: number; skipped: number
   pass_rate: number; progress: number
@@ -87,7 +91,7 @@ export interface ImportReport {
   warnings: ImportIssue[]; errors: ImportIssue[]
   preview: { row: number; section: string; title: string; priority: string; type: string; steps: number }[]
 }
-export interface AppConfig { version: string; db_driver: string; jira_base_url: string; jira_push_enabled: boolean; max_upload_mb: number }
+export interface AppConfig { version: string; db_driver: string; jira_base_url: string; jira_push_enabled: boolean; max_upload_mb: number; sso_enabled: boolean }
 
 export const PRIORITIES: Priority[] = ['low', 'medium', 'high', 'critical']
 export const CASE_TYPES = ['functional', 'regression', 'smoke', 'acceptance', 'integration', 'performance', 'security', 'usability', 'other']

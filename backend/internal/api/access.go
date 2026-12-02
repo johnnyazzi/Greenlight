@@ -92,7 +92,7 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) members(ctx context.Context, pid int64) ([]User, error) {
-	rows, err := s.db.Query(ctx, `SELECT u.id, u.email, u.name, u.role, u.is_active, u.created_at
+	rows, err := s.db.Query(ctx, `SELECT `+userCols+`
 		FROM users u JOIN project_members m ON m.user_id = u.id WHERE m.project_id = ? ORDER BY u.name`, pid)
 	if err != nil {
 		return nil, err
@@ -100,8 +100,8 @@ func (s *Server) members(ctx context.Context, pid int64) ([]User, error) {
 	defer rows.Close()
 	out := []User{}
 	for rows.Next() {
-		var u User
-		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.IsActive, &u.CreatedAt); err != nil {
+		u, err := scanUser(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, u)

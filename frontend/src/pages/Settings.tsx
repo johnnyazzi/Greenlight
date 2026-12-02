@@ -8,7 +8,9 @@ export default function SettingsPage() {
   return (
     <main className="content narrow">
       <PageHeader title="Settings" sub={`${user!.name} · ${user!.email} · ${user!.role}`} />
-      <PasswordCard />
+      {user!.has_password ? <PasswordCard /> : (
+        <section className="card"><h2>Sign-in</h2><p className="muted">You sign in with your organisation account (single sign-on), so there is no Greenlight password to change.</p></section>
+      )}
       <TokensCard />
       <p className="muted small">Greenlight {config?.version} · database: {config?.db_driver === 'sqlserver' ? 'SQL Server' : 'PostgreSQL'}</p>
     </main>

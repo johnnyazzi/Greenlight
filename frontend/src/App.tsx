@@ -75,8 +75,19 @@ function Shell() {
 
 function ProjectLayout() {
   const { pid } = useParams()
-  const { data: project } = useAsync(() => api.get<Project>(`/projects/${pid}`), [pid])
+  const { data: project, error } = useAsync(() => api.get<Project>(`/projects/${pid}`), [pid])
   const base = `/projects/${pid}`
+  if (error) {
+    return (
+      <main className="content narrow">
+        <div className="empty">
+          <h2>You can't open this project</h2>
+          <p>It doesn't exist, or you haven't been added to it yet. Ask a project lead or an admin to add you as a member.</p>
+          <Link to="/">See your projects</Link>
+        </div>
+      </main>
+    )
+  }
   return (
     <div className="project-layout">
       <aside className="sidebar">

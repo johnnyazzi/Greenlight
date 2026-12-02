@@ -25,9 +25,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 		return httpError{429, fmt.Sprintf("too many failed sign-in attempts; try again in %d minute(s)", int(wait.Minutes())+1)}
 	}
 	var id int64
-	var hash string
+	var hash, role string
 	var active bool
-	err := s.db.QueryRow(r.Context(), `SELECT id, password_hash, is_active FROM users WHERE email = ?`, email).Scan(&id, &hash, &active)
+	err := s.db.QueryRow(r.Context(), `SELECT id, password_hash, is_active, role FROM users WHERE email = ?`, email).Scan(&id, &hash, &active, &role)
 	if err != nil {
 		hash = auth.DummyHash() // same work as a real check
 	}
@@ -36,6 +36,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 		return httpError{401, "incorrect email or password"}
 	}
 	s.limiter.succeed(email)
+	if err := s.passwordAllowed(role); err != nil {
+		return err
+	}
+	_, _ = s.db.Exec(r.Context(), `UPDATE users SET last_login_at = ? WHERE id = ?`, now(), id)
 	token, exp, err := auth.IssueSession([]byte(s.cfg.JWTSecret), id)
 	if err != nil {
 		return err
@@ -60,6 +64,7 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) error {
 		"jira_base_url":     s.cfg.Jira.BaseURL,
 		"jira_push_enabled": s.cfg.Jira.PushEnabled(),
 		"max_upload_mb":     s.cfg.MaxUploadMB,
+		"sso_enabled":       s.cfg.OIDC.Enabled(),
 	})
 	return nil
 }
@@ -92,15 +97,15 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) error {
-	rows, err := s.db.Query(r.Context(), `SELECT id, email, name, role, is_active, created_at FROM users ORDER BY name`)
+	rows, err := s.db.Query(r.Context(), `SELECT `+userCols+` FROM users u ORDER BY u.name`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	out := []User{}
 	for rows.Next() {
-		var u User
-		if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.IsActive, &u.CreatedAt); err != nil {
+		u, err := scanUser(rows)
+		if err != nil {
 			return err
 		}
 		out = append(out, u)
@@ -133,9 +138,13 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) error {
 	if !auth.ValidRole(in.Role) {
 		return badRequest("role must be viewer, tester, lead or admin")
 	}
-	hash, err := auth.HashPassword(in.Password)
-	if err != nil {
-		return badRequest(err.Error())
+	// With single sign-on, accounts can be added without a password: the person signs
+	// in with their organisation account and is linked by email.
+	hash := ""
+	if in.Password != "" || !s.cfg.OIDC.Enabled() {
+		if hash, err = auth.HashPassword(in.Password); err != nil {
+			return badRequest(err.Error())
+		}
 	}
 	id, err := s.db.InsertID(r.Context(), "users", []string{"email", "name", "password_hash", "role", "is_active", "created_at"},
 		email, name, hash, in.Role, true, now())
@@ -188,6 +197,11 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) error {
 			return badRequest("you cannot deactivate your own account")
 		}
 		u.IsActive = *in.IsActive
+	}
+	if in.Role != nil { // an admin's choice is not overridden by group sync
+		if _, err := s.db.Exec(r.Context(), `UPDATE users SET role_source = ? WHERE id = ?`, "manual", id); err != nil {
+			return err
+		}
 	}
 	if _, err := s.db.Exec(r.Context(), `UPDATE users SET name = ?, role = ?, is_active = ? WHERE id = ?`,
 		u.Name, u.Role, u.IsActive, id); err != nil {

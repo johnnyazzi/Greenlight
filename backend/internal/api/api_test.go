@@ -61,13 +61,17 @@ func (c *client) do(method, path string, body any, wantStatus int, out any) {
 // testEnv is a server on a real database plus a signed-in admin client.
 type testEnv struct {
 	srv   *Server
-	base  string
+	url   string // server root, e.g. http://127.0.0.1:1234
+	base  string // API base
 	admin *client
 }
 
 // newEnv starts a server against the test database. Tests share the database, so they
 // use their own emails and never assume ids.
-func newEnv(t *testing.T) *testEnv {
+func newEnv(t *testing.T) *testEnv { return newEnvWith(t, nil) }
+
+// newEnvWith lets a test adjust the configuration before the server starts.
+func newEnvWith(t *testing.T, configure func(*config.Config)) *testEnv {
 	t.Helper()
 	driver, url := os.Getenv("GREENLIGHT_TEST_DB_DRIVER"), os.Getenv("GREENLIGHT_TEST_DATABASE_URL")
 	if driver == "" || url == "" {
@@ -86,14 +90,18 @@ func newEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 	cfg := config.Config{DBDriver: driver, JWTSecret: "test-secret-0123456789", DataDir: t.TempDir(),
-		AdminEmail: "admin@test.local", AdminPassword: "admin-password", MaxUploadMB: 5}
+		AdminEmail: "admin@test.local", AdminPassword: "admin-password", MaxUploadMB: 5, PasswordLogin: "all"}
+	if configure != nil {
+		configure(&cfg)
+	}
 	srv := New(cfg, database)
 	if err := srv.EnsureAdmin(ctx); err != nil {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(srv.Router())
 	t.Cleanup(ts.Close)
-	e := &testEnv{srv: srv, base: ts.URL + "/api/v1"}
+	srv.cfg.PublicURL = ts.URL
+	e := &testEnv{srv: srv, url: ts.URL, base: ts.URL + "/api/v1"}
 	e.admin = e.login(t, "admin@test.local", "admin-password")
 	return e
 }
@@ -184,6 +192,7 @@ func TestFullFlow(t *testing.T) {
 	var tester User
 	c.do("POST", "/users", map[string]string{"email": "tess@test.local", "name": "Tess Tester", "role": "tester", "password": "tester-pass"}, 201, &tester)
 	c.do("POST", "/users", map[string]string{"email": "tess@test.local", "name": "Dup", "role": "tester", "password": "tester-pass"}, 409, nil)
+	c.do("POST", "/users", map[string]string{"email": "nopw@test.local", "name": "No password", "role": "tester"}, 400, nil) // required without SSO
 	var viewer User
 	c.do("POST", "/users", map[string]string{"email": "vic@test.local", "name": "Vic Viewer", "role": "viewer", "password": "viewer-pass"}, 201, &viewer)
 	tc := &client{t: t, base: c.base}

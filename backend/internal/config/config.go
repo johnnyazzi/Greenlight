@@ -31,7 +31,33 @@ type Config struct {
 	AdminPassword string
 
 	Jira JiraConfig
+	OIDC OIDCConfig
+
+	// PublicURL is the address people use to reach Greenlight, e.g. https://greenlight.example.com.
+	// Needed for single sign-on redirects.
+	PublicURL string
+	// PasswordLogin is "all", "admins" or "off". It defaults to "admins" when single
+	// sign-on is configured and "all" otherwise.
+	PasswordLogin string
 }
+
+// OIDCConfig configures single sign-on with an OpenID Connect provider such as
+// Microsoft Entra ID.
+type OIDCConfig struct {
+	Issuer       string
+	ClientID     string
+	ClientSecret string
+	ButtonLabel  string
+	// DefaultRole is given to new accounts, and to accounts whose groups match no mapping.
+	DefaultRole string
+	// AutoCreate creates an account the first time someone signs in.
+	AutoCreate bool
+	// GroupRoles maps group object ids or app role values (from the "groups" and
+	// "roles" claims) to Greenlight roles.
+	GroupRoles map[string]string
+}
+
+func (o OIDCConfig) Enabled() bool { return o.Issuer != "" && o.ClientID != "" }
 
 type JiraConfig struct {
 	BaseURL    string // e.g. https://yourcompany.atlassian.net
@@ -66,6 +92,54 @@ func Load() (Config, error) {
 			IssueType:  env("JIRA_ISSUE_TYPE", "Bug"),
 		},
 	}
+	c.PublicURL = strings.TrimRight(os.Getenv("GREENLIGHT_PUBLIC_URL"), "/")
+	c.OIDC = OIDCConfig{
+		Issuer:       strings.TrimRight(os.Getenv("GREENLIGHT_OIDC_ISSUER"), "/"),
+		ClientID:     os.Getenv("GREENLIGHT_OIDC_CLIENT_ID"),
+		ClientSecret: os.Getenv("GREENLIGHT_OIDC_CLIENT_SECRET"),
+		ButtonLabel:  env("GREENLIGHT_OIDC_BUTTON_LABEL", "Sign in with Microsoft"),
+		DefaultRole:  env("GREENLIGHT_OIDC_DEFAULT_ROLE", "tester"),
+		AutoCreate:   env("GREENLIGHT_OIDC_AUTO_CREATE", "true") == "true",
+		GroupRoles:   map[string]string{},
+	}
+	// Entra ID shortcut: a tenant id is enough to know the issuer.
+	if t := os.Getenv("GREENLIGHT_ENTRA_TENANT_ID"); t != "" && c.OIDC.Issuer == "" {
+		c.OIDC.Issuer = "https://login.microsoftonline.com/" + t + "/v2.0"
+	}
+	for _, pair := range strings.Split(os.Getenv("GREENLIGHT_OIDC_GROUP_ROLES"), ",") {
+		if pair = strings.TrimSpace(pair); pair == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(pair, "=")
+		if !ok || !validRole(strings.TrimSpace(v)) {
+			return c, fmt.Errorf("GREENLIGHT_OIDC_GROUP_ROLES entry %q must look like <group id or app role>=<viewer|tester|lead|admin>", pair)
+		}
+		c.OIDC.GroupRoles[strings.TrimSpace(k)] = strings.TrimSpace(v)
+	}
+	if !validRole(c.OIDC.DefaultRole) {
+		return c, fmt.Errorf("GREENLIGHT_OIDC_DEFAULT_ROLE must be viewer, tester, lead or admin")
+	}
+	c.PasswordLogin = os.Getenv("GREENLIGHT_PASSWORD_LOGIN")
+	if c.PasswordLogin == "" {
+		c.PasswordLogin = "all"
+		if c.OIDC.Enabled() {
+			c.PasswordLogin = "admins"
+		}
+	}
+	if c.PasswordLogin != "all" && c.PasswordLogin != "admins" && c.PasswordLogin != "off" {
+		return c, fmt.Errorf("GREENLIGHT_PASSWORD_LOGIN must be all, admins or off")
+	}
+	if c.OIDC.Enabled() {
+		if c.OIDC.ClientSecret == "" {
+			return c, fmt.Errorf("GREENLIGHT_OIDC_CLIENT_SECRET is required when single sign-on is configured")
+		}
+		if !strings.HasPrefix(c.PublicURL, "http://") && !strings.HasPrefix(c.PublicURL, "https://") {
+			return c, fmt.Errorf("GREENLIGHT_PUBLIC_URL (e.g. https://greenlight.example.com) is required for single sign-on")
+		}
+	} else if c.PasswordLogin != "all" {
+		return c, fmt.Errorf("GREENLIGHT_PASSWORD_LOGIN=%s needs single sign-on to be configured, or nobody could sign in", c.PasswordLogin)
+	}
+
 	switch c.DBDriver {
 	case "postgres", "postgresql":
 		c.DBDriver = "postgres"
@@ -88,4 +162,12 @@ func env(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func validRole(r string) bool {
+	switch r {
+	case "viewer", "tester", "lead", "admin":
+		return true
+	}
+	return false
 }

@@ -29,6 +29,7 @@ type Server struct {
 	db      *db.DB
 	http    *http.Client
 	limiter *loginLimiter
+	sso     ssoProvider
 }
 
 func New(cfg config.Config, database *db.DB) *Server {
@@ -47,6 +48,9 @@ func (s *Server) Router() http.Handler {
 			writeJSON(w, 200, map[string]string{"status": "ok"})
 		})
 		r.Post("/auth/login", s.wrap(s.login))
+		r.Get("/auth/providers", s.providers)
+		r.Get("/auth/oidc/login", s.oidcLogin)
+		r.Get("/auth/oidc/callback", s.oidcCallback)
 
 		r.Group(func(r chi.Router) {
 			r.Use(s.authenticate)
@@ -171,6 +175,23 @@ type User struct {
 	Role      string    `json:"role"`
 	IsActive  bool      `json:"is_active"`
 	CreatedAt time.Time `json:"created_at"`
+	// SSOLinked is true once the account has signed in with single sign-on.
+	SSOLinked   bool       `json:"sso_linked"`
+	HasPassword bool       `json:"has_password"`
+	LastLoginAt *time.Time `json:"last_login_at"`
+}
+
+// userCols and scanUser read a user from "users u".
+const userCols = `u.id, u.email, u.name, u.role, u.is_active, u.created_at, u.external_subject, u.last_login_at,
+	CASE WHEN u.password_hash = '' THEN 0 ELSE 1 END`
+
+func scanUser(sc interface{ Scan(...any) error }) (User, error) {
+	var u User
+	var ext *string
+	var hasPw int
+	err := sc.Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.IsActive, &u.CreatedAt, &ext, &u.LastLoginAt, &hasPw)
+	u.SSOLinked, u.HasPassword = ext != nil, hasPw == 1
+	return u, err
 }
 
 func currentUser(r *http.Request) *User { return r.Context().Value(userKey).(*User) }
@@ -225,10 +246,8 @@ func (s *Server) require(role string) func(http.Handler) http.Handler {
 }
 
 func (s *Server) loadUser(ctx context.Context, id int64) (*User, error) {
-	u := &User{}
-	err := s.db.QueryRow(ctx, `SELECT id, email, name, role, is_active, created_at FROM users WHERE id = ?`, id).
-		Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.IsActive, &u.CreatedAt)
-	return u, err
+	u, err := scanUser(s.db.QueryRow(ctx, `SELECT `+userCols+` FROM users u WHERE u.id = ?`, id))
+	return &u, err
 }
 
 // EnsureAdmin creates the first admin account when there are no users yet.

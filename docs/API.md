@@ -15,6 +15,8 @@ curl -X POST $GL/api/v1/auth/login -H 'Content-Type: application/json' \
 # → {"token":"eyJ…","expires_at":"…","user":{…}}
 ```
 
+With single sign-on, people sign in through `/api/v1/auth/oidc/login` in a browser. `GET /auth/providers` (no auth) tells a client which methods are on. Password sign-in can be limited by `GREENLIGHT_PASSWORD_LOGIN`; a correct password that isn't allowed returns `403`. API tokens always work.
+
 Too many failed sign-ins return `429` with a `Retry-After` header (5 failures per email or 30 per IP in 15 minutes).
 
 ## Project access

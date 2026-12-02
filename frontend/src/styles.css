@@ -373,3 +373,12 @@ del { color: var(--danger); } ins { color: var(--accent); text-decoration: none;
 .steps-table tbody.shared-group td:first-child { box-shadow: inset 3px 0 0 var(--focus); }
 .steps-table tr.shared-head td { font-size: 12.5px; padding-top: 6px; padding-bottom: 6px; }
 .plain-list { margin: 0; padding-left: 18px; }
+
+/* ---- single sign-on ---- */
+.sso-btn { width: 100%; justify-content: center; gap: 10px; padding: 10px 14px; margin-bottom: 10px; background: var(--surface); color: var(--text); border-color: var(--border); font-weight: 600; text-decoration: none !important; }
+.sso-btn:hover { background: var(--surface-2); }
+.sso-icon { display: inline-grid; grid-template-columns: 8px 8px; gap: 2px; }
+.sso-icon i { width: 8px; height: 8px; background: var(--text-2); }
+.link.center { display: block; margin: 0 auto 8px; text-align: center; }
+.divider { display: flex; align-items: center; gap: 10px; color: var(--text-2); font-size: 12px; margin: 10px 0 14px; }
+.divider::before, .divider::after { content: ''; flex: 1; border-top: 1px solid var(--border); }
