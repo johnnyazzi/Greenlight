@@ -294,3 +294,50 @@ func TestSSONotConfigured(t *testing.T) {
 	}
 	anon.do("GET", "/auth/oidc/login", nil, 404, nil)
 }
+
+// TestSSOOnly: with password sign-in off, nobody can use or set a password, and the
+// first admin gets in by signing in with the email in GREENLIGHT_ADMIN_EMAIL.
+func TestSSOOnly(t *testing.T) {
+	first := mockidp.User{Subject: "sub-first-admin", Email: "sso-only-admin@test.local", Name: "Jo Admin"}
+	tester := mockidp.User{Subject: "sub-only-t", Email: "sso-only-t@test.local", Name: "Only Tester"}
+	e := newSSOEnv(t, nil, first, tester)
+	e.srv.cfg.PasswordLogin = "off" // after setup: the shared test admin signed in with a password first
+	admin := e.admin
+	anon := &client{t: t, base: e.base}
+
+	var prov map[string]any
+	anon.do("GET", "/auth/providers", nil, 200, &prov)
+	if prov["password_login"] != "off" {
+		t.Fatalf("providers: %+v", prov)
+	}
+	anon.do("POST", "/auth/login", map[string]string{"email": "admin@test.local", "password": "admin-password"}, 403, nil)
+
+	// A password-less admin account (like the first admin on a new install, created
+	// from GREENLIGHT_ADMIN_EMAIL) is linked on its first single sign-on and keeps admin.
+	admin.do("POST", "/users", map[string]string{"email": first.Email, "name": "Admin", "role": "admin"}, 201, nil)
+	ac, _ := e.token(t, e.signIn(t, first.Email, "/", nil))
+	var me User
+	ac.do("GET", "/auth/me", nil, 200, &me)
+	if me.Role != "admin" || !me.SSOLinked {
+		t.Fatalf("first admin: %+v", me)
+	}
+
+	// Passwords cannot be set or changed.
+	admin.do("POST", "/users", map[string]string{"email": "sso-only-x@test.local", "name": "X", "role": "tester", "password": "some-password"}, 400, nil)
+	var added User
+	admin.do("POST", "/users", map[string]string{"email": "sso-only-x@test.local", "name": "X", "role": "tester"}, 201, &added)
+	admin.do("PATCH", fmt.Sprintf("/users/%d", added.ID), map[string]any{"password": "some-password"}, 400, nil)
+	admin.do("PATCH", fmt.Sprintf("/users/%d", added.ID), map[string]any{"role": "lead"}, 200, nil) // other edits still work
+	admin.do("POST", "/auth/password", map[string]string{"current_password": "admin-password", "new_password": "new-password-1"}, 400, nil)
+	var cfg map[string]any
+	admin.do("GET", "/config", nil, 200, &cfg)
+	if cfg["password_login"] != "off" {
+		t.Fatalf("config: %+v", cfg)
+	}
+
+	// Single sign-on and API tokens keep working.
+	tc, _ := e.token(t, e.signIn(t, tester.Email, "/", nil))
+	var tok APIToken
+	tc.do("POST", "/tokens", map[string]string{"name": "CI"}, 201, &tok)
+	(&client{t: t, base: e.base, token: tok.Token}).do("GET", "/auth/me", nil, 200, nil)
+}

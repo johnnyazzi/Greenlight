@@ -1,6 +1,6 @@
 # Signing in with Microsoft Entra ID
 
-Greenlight supports single sign-on with Microsoft Entra ID (formerly Azure AD) using OpenID Connect. Anyone in your tenant can click **Sign in with Microsoft**. Their Greenlight account is created on first sign-in, and Entra app roles or groups can decide their Greenlight role.
+Greenlight supports single sign-on with Microsoft Entra ID (formerly Azure AD) using OpenID Connect. Once it is configured, **people can only sign in with Microsoft**: there are no Greenlight passwords. Anyone in your tenant can click **Sign in with Microsoft**. Their Greenlight account is created on first sign-in, and Entra app roles or groups can decide their Greenlight role.
 
 The same settings work for any OpenID Connect provider (Okta, Google Workspace, Keycloak, …): use `GREENLIGHT_OIDC_ISSUER` instead of the tenant id.
 
@@ -46,6 +46,7 @@ To stop Greenlight creating accounts automatically, set `GREENLIGHT_OIDC_AUTO_CR
 
 ```bash
 GREENLIGHT_PUBLIC_URL=https://greenlight.example.com      # exactly how people reach Greenlight
+GREENLIGHT_ADMIN_EMAIL=jo.smith@yourcompany.com           # your first admin's Microsoft sign-in email
 GREENLIGHT_ENTRA_TENANT_ID=<Directory (tenant) ID>
 GREENLIGHT_OIDC_CLIENT_ID=<Application (client) ID>
 GREENLIGHT_OIDC_CLIENT_SECRET=<client secret value>
@@ -53,21 +54,30 @@ GREENLIGHT_OIDC_CLIENT_SECRET=<client secret value>
 GREENLIGHT_OIDC_GROUP_ROLES=Greenlight.Lead=lead,Greenlight.Admin=admin
 GREENLIGHT_OIDC_DEFAULT_ROLE=tester          # viewer | tester | lead | admin
 GREENLIGHT_OIDC_AUTO_CREATE=true
-GREENLIGHT_PASSWORD_LOGIN=admins             # all | admins | off
+GREENLIGHT_PASSWORD_LOGIN=off                # off (default) | admins | all
 GREENLIGHT_OIDC_BUTTON_LABEL=Sign in with Microsoft
 ```
 
-Restart Greenlight. The sign-in page now shows **Sign in with Microsoft**. If any setting is wrong or missing, Greenlight refuses to start and says which one.
+Restart Greenlight. The sign-in page now shows only **Sign in with Microsoft**. If any setting is wrong or missing, Greenlight refuses to start and says which one.
+
+### The first administrator
+
+With single sign-on only, nobody has a password, so the first admin gets in through Microsoft:
+
+- **New install:** Greenlight creates the admin account from `GREENLIGHT_ADMIN_EMAIL`, with no password. The first time that person signs in with Microsoft, the account is linked to them and they are an admin. Use the email their Microsoft sign-in uses (usually their user principal name). Greenlight won't start in single-sign-on-only mode without this setting.
+- **Existing install:** an existing admin signs in with Microsoft using the same email as their Greenlight account. They are linked and keep admin.
+
+After that, admins can promote others on the **Users** page, or you can use an app role mapped to `admin`.
 
 ### Password sign-in
 
 | `GREENLIGHT_PASSWORD_LOGIN` | Effect |
 |---|---|
-| `admins` (default with SSO) | Only admins can use a password, from the **Administrator sign-in** link. This keeps a way in if Entra ID is unavailable or misconfigured. |
+| `off` (default with SSO) | **Single sign-on only.** No password sign-in, and passwords cannot be set or changed. Passwords stored before the switch stay in the database but can't be used. |
+| `admins` | Emergency fallback: only admins can use a password, from an **Administrator sign-in** link. Use this if you want a way in when Entra ID is down or misconfigured. |
 | `all` | Everyone can use either method. |
-| `off` | Single sign-on only. Make sure at least one admin can sign in with Microsoft first. |
 
-API tokens for CI are not affected by any of these settings.
+API tokens for CI keep working in every mode. They are for automation, not for people signing in, and each one acts as the user who created it. Revoke a person's tokens (or deactivate them) when they leave.
 
 ## How accounts are matched
 
@@ -103,6 +113,8 @@ GREENLIGHT_PUBLIC_URL=http://localhost:8080 GREENLIGHT_OIDC_GROUP_ROLES=qa-leads
 | Symptom | Likely cause |
 |---|---|
 | Microsoft says the reply URL does not match (AADSTS50011) | The redirect URI in the app registration must be exactly `GREENLIGHT_PUBLIC_URL` + `/api/v1/auth/oidc/callback`. |
+| Greenlight won't start: "set GREENLIGHT_ADMIN_EMAIL" | In single-sign-on-only mode the first admin must be a real Microsoft account; see *The first administrator*. |
+| Nobody can get in as admin | Sign in with Microsoft as the person whose email is in `GREENLIGHT_ADMIN_EMAIL`, or temporarily set `GREENLIGHT_PASSWORD_LOGIN=admins`. |
 | "Single sign-on is unavailable right now" | Greenlight cannot reach `login.microsoftonline.com`. Check outbound HTTPS from the server. |
 | "Sign-in failed while talking to the identity provider" | Usually a wrong or expired client secret. The server log has the details. |
 | "The identity provider's response could not be verified" | Wrong client id or tenant id, or the server clock is off. |

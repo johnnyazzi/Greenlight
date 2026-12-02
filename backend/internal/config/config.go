@@ -36,8 +36,8 @@ type Config struct {
 	// PublicURL is the address people use to reach Greenlight, e.g. https://greenlight.example.com.
 	// Needed for single sign-on redirects.
 	PublicURL string
-	// PasswordLogin is "all", "admins" or "off". It defaults to "admins" when single
-	// sign-on is configured and "all" otherwise.
+	// PasswordLogin is "all", "admins" or "off". It defaults to "off" (single sign-on
+	// only) when single sign-on is configured, and "all" otherwise.
 	PasswordLogin string
 }
 
@@ -80,7 +80,7 @@ func Load() (Config, error) {
 		JWTSecret:     os.Getenv("GREENLIGHT_JWT_SECRET"),
 		DataDir:       env("GREENLIGHT_DATA_DIR", "./data"),
 		StaticDir:     os.Getenv("GREENLIGHT_STATIC_DIR"),
-		AdminEmail:    env("GREENLIGHT_ADMIN_EMAIL", "admin@greenlight.local"),
+		AdminEmail:    strings.ToLower(strings.TrimSpace(env("GREENLIGHT_ADMIN_EMAIL", defaultAdminEmail))),
 		AdminPassword: os.Getenv("GREENLIGHT_ADMIN_PASSWORD"),
 		MaxUploadMB:   25,
 		TrustProxy:    os.Getenv("GREENLIGHT_TRUST_PROXY") == "true",
@@ -123,7 +123,7 @@ func Load() (Config, error) {
 	if c.PasswordLogin == "" {
 		c.PasswordLogin = "all"
 		if c.OIDC.Enabled() {
-			c.PasswordLogin = "admins"
+			c.PasswordLogin = "off" // people sign in only with single sign-on
 		}
 	}
 	if c.PasswordLogin != "all" && c.PasswordLogin != "admins" && c.PasswordLogin != "off" {
@@ -135,6 +135,11 @@ func Load() (Config, error) {
 		}
 		if !strings.HasPrefix(c.PublicURL, "http://") && !strings.HasPrefix(c.PublicURL, "https://") {
 			return c, fmt.Errorf("GREENLIGHT_PUBLIC_URL (e.g. https://greenlight.example.com) is required for single sign-on")
+		}
+		// With no passwords, the first admin gets in by signing in with an
+		// organisation account whose email matches GREENLIGHT_ADMIN_EMAIL.
+		if c.PasswordLogin == "off" && (os.Getenv("GREENLIGHT_ADMIN_EMAIL") == "" || c.AdminEmail == defaultAdminEmail) {
+			return c, fmt.Errorf("with single sign-on only, set GREENLIGHT_ADMIN_EMAIL to the Microsoft (single sign-on) email of your first administrator")
 		}
 	} else if c.PasswordLogin != "all" {
 		return c, fmt.Errorf("GREENLIGHT_PASSWORD_LOGIN=%s needs single sign-on to be configured, or nobody could sign in", c.PasswordLogin)
@@ -163,6 +168,11 @@ func env(key, def string) string {
 	}
 	return def
 }
+
+const defaultAdminEmail = "admin@greenlight.local"
+
+// SSOOnly reports whether people can sign in only with single sign-on.
+func (c Config) SSOOnly() bool { return c.OIDC.Enabled() && c.PasswordLogin == "off" }
 
 func validRole(r string) bool {
 	switch r {

@@ -259,16 +259,22 @@ func (s *Server) EnsureAdmin(ctx context.Context) error {
 	if n > 0 {
 		return nil
 	}
-	pw := s.cfg.AdminPassword
-	if pw == "" {
-		pw = "greenlight-admin"
-		log.Printf("WARNING: GREENLIGHT_ADMIN_PASSWORD not set; created %s with password %q. Change it after signing in.", s.cfg.AdminEmail, pw)
+	hash := ""
+	if s.cfg.SSOOnly() {
+		// No password: the first sign-in with this email links the account.
+		log.Printf("Created the first administrator %s; they sign in with single sign-on.", s.cfg.AdminEmail)
+	} else {
+		pw := s.cfg.AdminPassword
+		if pw == "" {
+			pw = "greenlight-admin"
+			log.Printf("WARNING: GREENLIGHT_ADMIN_PASSWORD not set; created %s with password %q. Change it after signing in.", s.cfg.AdminEmail, pw)
+		}
+		var err error
+		if hash, err = auth.HashPassword(pw); err != nil {
+			return err
+		}
 	}
-	hash, err := auth.HashPassword(pw)
-	if err != nil {
-		return err
-	}
-	_, err = s.db.InsertID(ctx, "users", []string{"email", "name", "password_hash", "role", "is_active", "created_at"},
+	_, err := s.db.InsertID(ctx, "users", []string{"email", "name", "password_hash", "role", "is_active", "created_at"},
 		strings.ToLower(s.cfg.AdminEmail), "Administrator", hash, auth.RoleAdmin, true, now())
 	return err
 }

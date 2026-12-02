@@ -8,7 +8,7 @@ export default function SettingsPage() {
   return (
     <main className="content narrow">
       <PageHeader title="Settings" sub={`${user!.name} · ${user!.email} · ${user!.role}`} />
-      {user!.has_password ? <PasswordCard /> : (
+      {user!.has_password && config?.password_login !== 'off' ? <PasswordCard /> : (
         <section className="card"><h2>Sign-in</h2><p className="muted">You sign in with your organisation account (single sign-on), so there is no Greenlight password to change.</p></section>
       )}
       <TokensCard />

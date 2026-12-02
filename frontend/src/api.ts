@@ -91,7 +91,7 @@ export interface ImportReport {
   warnings: ImportIssue[]; errors: ImportIssue[]
   preview: { row: number; section: string; title: string; priority: string; type: string; steps: number }[]
 }
-export interface AppConfig { version: string; db_driver: string; jira_base_url: string; jira_push_enabled: boolean; max_upload_mb: number; sso_enabled: boolean }
+export interface AppConfig { version: string; db_driver: string; jira_base_url: string; jira_push_enabled: boolean; max_upload_mb: number; sso_enabled: boolean; password_login: 'all' | 'admins' | 'off' }
 
 export const PRIORITIES: Priority[] = ['low', 'medium', 'high', 'critical']
 export const CASE_TYPES = ['functional', 'regression', 'smoke', 'acceptance', 'integration', 'performance', 'security', 'usability', 'other']

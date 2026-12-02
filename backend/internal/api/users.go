@@ -65,6 +65,7 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) error {
 		"jira_push_enabled": s.cfg.Jira.PushEnabled(),
 		"max_upload_mb":     s.cfg.MaxUploadMB,
 		"sso_enabled":       s.cfg.OIDC.Enabled(),
+		"password_login":    s.cfg.PasswordLogin,
 	})
 	return nil
 }
@@ -76,6 +77,9 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := decode(r, &in); err != nil {
 		return err
+	}
+	if s.cfg.SSOOnly() {
+		return errPasswordsOff
 	}
 	u := currentUser(r)
 	var hash string
@@ -140,6 +144,9 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) error {
 	}
 	// With single sign-on, accounts can be added without a password: the person signs
 	// in with their organisation account and is linked by email.
+	if in.Password != "" && s.cfg.SSOOnly() {
+		return errPasswordsOff
+	}
 	hash := ""
 	if in.Password != "" || !s.cfg.OIDC.Enabled() {
 		if hash, err = auth.HashPassword(in.Password); err != nil {
@@ -206,6 +213,9 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) error {
 	if _, err := s.db.Exec(r.Context(), `UPDATE users SET name = ?, role = ?, is_active = ? WHERE id = ?`,
 		u.Name, u.Role, u.IsActive, id); err != nil {
 		return err
+	}
+	if in.Password != nil && *in.Password != "" && s.cfg.SSOOnly() {
+		return errPasswordsOff
 	}
 	if in.Password != nil && *in.Password != "" {
 		hash, err := auth.HashPassword(*in.Password)
@@ -291,3 +301,7 @@ func (s *Server) deleteToken(w http.ResponseWriter, r *http.Request) error {
 	w.WriteHeader(204)
 	return nil
 }
+
+// errPasswordsOff is returned when someone tries to set a password while people can
+// only sign in with single sign-on.
+var errPasswordsOff = httpError{400, "Password sign-in is turned off: people sign in with single sign-on only, so passwords can't be set."}

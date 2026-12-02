@@ -11,8 +11,9 @@ const ROLES: { role: Role; help: string }[] = [
 ]
 
 export default function UsersPage() {
-  const { user: me } = useAuth()
+  const { user: me, config } = useAuth()
   const { data, error, reload } = useAsync(() => api.get<User[]>('/users'), [])
+  const ssoOnly = config?.password_login === 'off'
   const [editing, setEditing] = useState<User | 'new' | null>(null)
   return (
     <main className="content narrow">
@@ -30,7 +31,7 @@ export default function UsersPage() {
                 <td>{u.name}{u.id === me!.id && <span className="muted"> (you)</span>}</td>
                 <td>{u.email}</td>
                 <td className="cap">{u.role}</td>
-                <td className="small">{[u.sso_linked && 'Single sign-on', u.has_password && 'Password'].filter(Boolean).join(' + ') || <span className="muted">Not yet</span>}</td>
+                <td className="small">{[u.sso_linked && 'Single sign-on', u.has_password && !ssoOnly && 'Password'].filter(Boolean).join(' + ') || <span className="muted">Not signed in yet</span>}</td>
                 <td>{u.is_active ? 'Active' : 'Deactivated'}</td>
                 <td className="small muted" title={`Added ${fmtDate(u.created_at)}`}>{u.last_login_at ? fmtDateTime(u.last_login_at) : 'Never'}</td>
                 <td><button className="link" onClick={() => setEditing(u)}>Edit</button></td>
@@ -46,6 +47,7 @@ export default function UsersPage() {
 
 function UserForm({ user, onClose, onSaved }: { user: User | null; onClose: () => void; onSaved: () => void }) {
   const { config } = useAuth()
+  const ssoOnly = config?.password_login === 'off'
   const [name, setName] = useState(user?.name ?? '')
   const [email, setEmail] = useState(user?.email ?? '')
   const [role, setRole] = useState<Role>(user?.role ?? 'tester')
@@ -70,10 +72,14 @@ function UserForm({ user, onClose, onSaved }: { user: User | null; onClose: () =
             {ROLES.map((r) => <option key={r.role} value={r.role}>{r.role}</option>)}
           </select>
         </label>
-        <label>{user ? (user.has_password ? 'Reset password (leave blank to keep)' : 'Set a password (optional; leave blank for single sign-on only)')
-          : config?.sso_enabled ? 'Password (optional; leave blank if they will use single sign-on)' : 'Initial password'}
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={8} required={!user && !config?.sso_enabled} autoComplete="new-password" />
-        </label>
+        {ssoOnly ? (
+          !user && <p className="muted small">They sign in with their organisation account. Their email must match the one in your directory.</p>
+        ) : (
+          <label>{user ? (user.has_password ? 'Reset password (leave blank to keep)' : 'Set a password (optional; leave blank for single sign-on only)')
+            : config?.sso_enabled ? 'Password (optional; leave blank if they will use single sign-on)' : 'Initial password'}
+            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={8} required={!user && !config?.sso_enabled} autoComplete="new-password" />
+          </label>
+        )}
         {user?.sso_linked && <p className="muted small">This account signs in with single sign-on. Role changes made here are kept unless a group mapping assigns a different role.</p>}
         {user && <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Active</label>}
         <div className="form-actions"><span className="spacer" /><button type="button" className="btn secondary" onClick={onClose}>Cancel</button><button className="btn" disabled={busy}>Save</button></div>
