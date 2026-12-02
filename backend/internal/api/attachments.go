@@ -248,9 +248,9 @@ func (s *Server) createJiraIssue(w http.ResponseWriter, r *http.Request) error {
 	if c.Preconditions != "" {
 		fmt.Fprintf(&desc, "\n*Preconditions*\n%s\n", c.Preconditions)
 	}
-	if len(c.Steps) > 0 {
+	if steps := flattenSteps(c.Steps); len(steps) > 0 {
 		desc.WriteString("\n*Steps*\n")
-		for _, st := range c.Steps {
+		for _, st := range steps {
 			fmt.Fprintf(&desc, "# %s", st.Content)
 			if st.Expected != "" {
 				fmt.Fprintf(&desc, " — expected: %s", st.Expected)

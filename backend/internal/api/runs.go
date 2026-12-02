@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -84,28 +85,34 @@ func runStats(ctx context.Context, c db.Conn, runIDs []int64) (map[int64]Stats, 
 	if len(runIDs) == 0 {
 		return out, nil
 	}
-	in, args := db.In(runIDs)
-	rows, err := c.Query(ctx, `SELECT run_id, status, COUNT(*) FROM tests WHERE run_id IN `+in+` GROUP BY run_id, status`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		var status string
-		var n int
-		if err := rows.Scan(&id, &status, &n); err != nil {
+	for _, chunk := range db.Chunks(runIDs, db.MaxInList) {
+		in, args := db.In(chunk)
+		rows, err := c.Query(ctx, `SELECT run_id, status, COUNT(*) FROM tests WHERE run_id IN `+in+` GROUP BY run_id, status`, args...)
+		if err != nil {
 			return nil, err
 		}
-		st := out[id]
-		st.add(status, n)
-		out[id] = st
+		for rows.Next() {
+			var id int64
+			var status string
+			var n int
+			if err := rows.Scan(&id, &status, &n); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			st := out[id]
+			st.add(status, n)
+			out[id] = st
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 	}
 	for id, st := range out {
 		st.finish()
 		out[id] = st
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // ---- runs ----
@@ -335,15 +342,11 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request) error {
 
 // resolveCaseIDs returns the live case ids for a run, checking they belong to the project.
 func (s *Server) resolveCaseIDs(ctx context.Context, projectID int64, all bool, ids []int64) ([]int64, error) {
-	var rows interface {
-		Next() bool
-		Scan(...any) error
-		Close() error
-		Err() error
-	}
-	var err error
+	queries := [][]any{}
+	var where []string
 	if all {
-		rows, err = s.db.Query(ctx, `SELECT id FROM test_cases WHERE project_id = ? AND is_deleted = ? ORDER BY id`, projectID, false)
+		where = []string{""}
+		queries = append(queries, nil)
 	} else {
 		if len(ids) == 0 {
 			return nil, nil
@@ -351,26 +354,37 @@ func (s *Server) resolveCaseIDs(ctx context.Context, projectID int64, all bool, 
 		if len(ids) > 5000 {
 			return nil, badRequest("too many cases in one request (max 5000)")
 		}
-		in, args := db.In(ids)
-		rows, err = s.db.Query(ctx, `SELECT id FROM test_cases WHERE project_id = ? AND is_deleted = ? AND id IN `+in+` ORDER BY id`,
-			append([]any{projectID, false}, args...)...)
+		for _, chunk := range db.Chunks(dedupe(ids), db.MaxInList) {
+			in, args := db.In(chunk)
+			where = append(where, " AND id IN "+in)
+			queries = append(queries, args)
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	var out []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+	for i, args := range queries {
+		rows, err := s.db.Query(ctx, `SELECT id FROM test_cases WHERE project_id = ? AND is_deleted = ?`+where[i]+` ORDER BY id`,
+			append([]any{projectID, false}, args...)...)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, id)
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out = append(out, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 	}
 	if !all && len(out) != len(dedupe(ids)) {
 		return nil, badRequest("some case ids were not found in this project")
 	}
-	return out, rows.Err()
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out, nil
 }
 
 func dedupe(ids []int64) []int64 {
@@ -570,8 +584,8 @@ func (s *Server) setRunCases(w http.ResponseWriter, r *http.Request) error {
 				remove = append(remove, cid)
 			}
 		}
-		if len(remove) > 0 {
-			in, args := db.In(remove)
+		for _, chunk := range db.Chunks(remove, db.MaxInList) {
+			in, args := db.In(chunk)
 			args = append([]any{id}, args...)
 			if _, err := c.Exec(r.Context(), `DELETE FROM results WHERE test_id IN (SELECT id FROM tests WHERE run_id = ? AND case_id IN `+in+`)`, args...); err != nil {
 				return err
@@ -620,23 +634,25 @@ type Test struct {
 	// when the run was closed, rather than the live case.
 	Frozen bool `json:"frozen"`
 	// Case content; only filled for a single test (GET /tests/{id}).
-	Preconditions  string `json:"preconditions,omitempty"`
-	Steps          []Step `json:"steps,omitempty"`
-	ExpectedResult string `json:"expected_result,omitempty"`
+	Preconditions  string         `json:"preconditions,omitempty"`
+	Steps          []Step         `json:"steps,omitempty"`
+	ExpectedResult string         `json:"expected_result,omitempty"`
+	CustomFields   map[string]any `json:"custom_fields,omitempty"`
 }
 
 // caseSnapshot is the copy of a case stored on each test when its run closes,
 // so later edits to the case do not rewrite what was actually tested.
 type caseSnapshot struct {
-	Title          string  `json:"title"`
-	SectionName    *string `json:"section_name"`
-	Priority       string  `json:"priority"`
-	Type           string  `json:"type"`
-	Refs           string  `json:"refs"`
-	IsAutomated    bool    `json:"is_automated"`
-	Preconditions  string  `json:"preconditions"`
-	Steps          []Step  `json:"steps"`
-	ExpectedResult string  `json:"expected_result"`
+	Title          string         `json:"title"`
+	SectionName    *string        `json:"section_name"`
+	Priority       string         `json:"priority"`
+	Type           string         `json:"type"`
+	Refs           string         `json:"refs"`
+	IsAutomated    bool           `json:"is_automated"`
+	Preconditions  string         `json:"preconditions"`
+	Steps          []Step         `json:"steps"`
+	ExpectedResult string         `json:"expected_result"`
+	CustomFields   map[string]any `json:"custom_fields"`
 }
 
 const testSelect = `SELECT t.id, r.project_id, t.run_id, t.case_id, c.title, c.section_id, s.name, c.priority, c.case_type, c.refs, c.is_automated,
@@ -662,7 +678,7 @@ func scanTest(sc interface{ Scan(...any) error }) (Test, error) {
 		if json.Unmarshal([]byte(*snap), &cs) == nil {
 			t.Frozen = true
 			t.Title, t.SectionName, t.Priority, t.Type, t.Refs, t.IsAutomated = cs.Title, cs.SectionName, cs.Priority, cs.Type, cs.Refs, cs.IsAutomated
-			t.Preconditions, t.Steps, t.ExpectedResult = cs.Preconditions, cs.Steps, cs.ExpectedResult
+			t.Preconditions, t.Steps, t.ExpectedResult, t.CustomFields = cs.Preconditions, cs.Steps, cs.ExpectedResult, cs.CustomFields
 		}
 	}
 	return t, nil
@@ -673,13 +689,28 @@ func (s *Server) loadTest(ctx context.Context, id int64) (Test, error) {
 	if err != nil {
 		return t, err
 	}
-	return t, s.checkAccess(ctx, t.ProjectID)
+	if err := s.checkAccess(ctx, t.ProjectID); err != nil {
+		return t, err
+	}
+	if !t.Frozen { // live case: expand shared steps and load custom values
+		m, err := sharedMap(ctx, s.db.Conn, sharedIDs(t.Steps))
+		if err != nil {
+			return t, err
+		}
+		t.Steps = flattenSteps(expandSteps(t.Steps, m))
+		custom, err := loadCustomValues(ctx, s.db.Conn, []int64{t.CaseID})
+		if err != nil {
+			return t, err
+		}
+		t.CustomFields = custom[t.CaseID]
+	}
+	return t, nil
 }
 
 // snapshotRuns stores a copy of each case on the tests of the runs matching where
 // (a condition on test_runs). Tests that already have a snapshot are left alone.
 func snapshotRuns(ctx context.Context, c db.Conn, where string, args ...any) error {
-	rows, err := c.Query(ctx, `SELECT t.id, c.title, s.name, c.priority, c.case_type, c.refs, c.is_automated,
+	rows, err := c.Query(ctx, `SELECT t.id, t.case_id, c.title, s.name, c.priority, c.case_type, c.refs, c.is_automated,
 		c.preconditions, c.steps, c.expected_result
 		FROM tests t JOIN test_cases c ON c.id = t.case_id LEFT JOIN sections s ON s.id = c.section_id
 		WHERE t.case_snapshot IS NULL AND t.run_id IN (SELECT id FROM test_runs WHERE `+where+`)`, args...)
@@ -687,34 +718,46 @@ func snapshotRuns(ctx context.Context, c db.Conn, where string, args ...any) err
 		return err
 	}
 	type pending struct {
-		id   int64
-		data string
+		id, caseID int64
+		snap       caseSnapshot
 	}
 	var todo []pending
+	var caseIDs, shared []int64
 	for rows.Next() {
-		var id int64
-		var cs caseSnapshot
+		var p pending
 		var steps string
-		if err := rows.Scan(&id, &cs.Title, &cs.SectionName, &cs.Priority, &cs.Type, &cs.Refs, &cs.IsAutomated,
+		cs := &p.snap
+		if err := rows.Scan(&p.id, &p.caseID, &cs.Title, &cs.SectionName, &cs.Priority, &cs.Type, &cs.Refs, &cs.IsAutomated,
 			&cs.Preconditions, &steps, &cs.ExpectedResult); err != nil {
 			rows.Close()
 			return err
 		}
 		cs.Steps = []Step{}
 		_ = json.Unmarshal([]byte(steps), &cs.Steps)
-		b, err := json.Marshal(cs)
-		if err != nil {
-			rows.Close()
-			return err
-		}
-		todo = append(todo, pending{id, string(b)})
+		todo = append(todo, p)
+		caseIDs = append(caseIDs, p.caseID)
+		shared = append(shared, sharedIDs(cs.Steps)...)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	m, err := sharedMap(ctx, c, shared)
+	if err != nil {
+		return err
+	}
+	custom, err := loadCustomValues(ctx, c, dedupe(caseIDs))
+	if err != nil {
+		return err
+	}
 	for _, p := range todo {
-		if _, err := c.Exec(ctx, `UPDATE tests SET case_snapshot = ? WHERE id = ?`, p.data, p.id); err != nil {
+		p.snap.Steps = flattenSteps(expandSteps(p.snap.Steps, m))
+		p.snap.CustomFields = custom[p.caseID]
+		b, err := json.Marshal(p.snap)
+		if err != nil {
+			return err
+		}
+		if _, err := c.Exec(ctx, `UPDATE tests SET case_snapshot = ? WHERE id = ?`, string(b), p.id); err != nil {
 			return err
 		}
 	}
@@ -1032,10 +1075,14 @@ func (s *Server) addResultsByCase(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
-	in2, args := db.In(created)
-	res, err := s.queryResults(r.Context(), "x.id IN "+in2, args...)
-	if err != nil {
-		return err
+	res := []Result{}
+	for _, chunk := range db.Chunks(created, db.MaxInList) {
+		in, args := db.In(chunk)
+		part, err := s.queryResults(r.Context(), "x.id IN "+in, args...)
+		if err != nil {
+			return err
+		}
+		res = append(res, part...)
 	}
 	writeJSON(w, 201, res)
 	return nil

@@ -67,7 +67,7 @@ func TestImportCSV(t *testing.T) {
 	}
 	got := casesBySectionPath(t, c, p.ID)
 	c1 := got["Accounts > Login / Sign in works"]
-	wantSteps := []Step{{"Open /login", "Form shows"}, {"Submit valid credentials", "Dashboard opens"}, {"Check greeting", "Shows user name"}}
+	wantSteps := []Step{{Content: "Open /login", Expected: "Form shows"}, {Content: "Submit valid credentials", Expected: "Dashboard opens"}, {Content: "Check greeting", Expected: "Shows user name"}}
 	if !reflect.DeepEqual(c1.Steps, wantSteps) || c1.Priority != "high" || c1.Type != "smoke" || !c1.IsAutomated ||
 		!reflect.DeepEqual(c1.Tags, []string{"auth", "smoke"}) || c1.Refs != "WEB-1" || c1.Preconditions != "User exists" {
 		t.Fatalf("case 1: %+v", c1)
@@ -100,11 +100,11 @@ func TestImportCSV(t *testing.T) {
 	c.upload(path, map[string]string{"section_id": fmt.Sprint(parent.ID)}, "cases.csv", []byte(semi), 201, &rep)
 	got = casesBySectionPath(t, c, p.ID)
 	co := got["Imported > Shop / Checkout"]
-	if !reflect.DeepEqual(co.Steps, []Step{{"Add item", "Item in cart"}, {"Pay", "Order placed"}}) || co.ExpectedResult != "" {
+	if !reflect.DeepEqual(co.Steps, []Step{{Content: "Add item", Expected: "Item in cart"}, {Content: "Pay", Expected: "Order placed"}}) || co.ExpectedResult != "" {
 		t.Fatalf("numbered steps: %+v", co)
 	}
 	ps := got["Imported > Shop / Plain steps"]
-	if !reflect.DeepEqual(ps.Steps, []Step{{"Just do it", ""}}) || ps.ExpectedResult != "It works" {
+	if !reflect.DeepEqual(ps.Steps, []Step{{Content: "Just do it", Expected: ""}}) || ps.ExpectedResult != "It works" {
 		t.Fatalf("plain steps: %+v", ps)
 	}
 
@@ -177,12 +177,12 @@ func TestImportTestRailXMLAndExcel(t *testing.T) {
 	}
 	got := casesBySectionPath(t, c, p.ID)
 	pay := got["Checkout / Pay by card"]
-	if !reflect.DeepEqual(pay.Steps, []Step{{"Enter card", "Card accepted"}, {"Confirm", "Receipt shown"}}) ||
+	if !reflect.DeepEqual(pay.Steps, []Step{{Content: "Enter card", Expected: "Card accepted"}, {Content: "Confirm", Expected: "Receipt shown"}}) ||
 		pay.Priority != "critical" || !pay.IsAutomated || pay.Preconditions != "Cart has items" || pay.Estimate != "5m" || pay.Refs != "SHOP-9" {
 		t.Fatalf("pay: %+v", pay)
 	}
 	ref := got["Checkout > Refunds / Refund an order"]
-	if !reflect.DeepEqual(ref.Steps, []Step{{"Open order, click refund", ""}}) || ref.ExpectedResult != "Money returned" || ref.Priority != "low" {
+	if !reflect.DeepEqual(ref.Steps, []Step{{Content: "Open order, click refund", Expected: ""}}) || ref.ExpectedResult != "Money returned" || ref.Priority != "low" {
 		t.Fatalf("refund: %+v", ref)
 	}
 	c.upload(path, map[string]string{"dry_run": "true"}, "bad.xml", []byte("<html><body/></html>"), 200, &rep)
@@ -213,7 +213,7 @@ func TestImportTestRailXMLAndExcel(t *testing.T) {
 	}
 	got = casesBySectionPath(t, c, p.ID)
 	one := got["Sheet > Part / Excel case one"]
-	if !reflect.DeepEqual(one.Steps, []Step{{"First", "A"}, {"Second", "B"}}) || one.Priority != "high" || !reflect.DeepEqual(one.Tags, []string{"xl"}) {
+	if !reflect.DeepEqual(one.Steps, []Step{{Content: "First", Expected: "A"}, {Content: "Second", Expected: "B"}}) || one.Priority != "high" || !reflect.DeepEqual(one.Tags, []string{"xl"}) {
 		t.Fatalf("xlsx case: %+v", one)
 	}
 	if two := got["Sheet / Excel case two"]; two.ExpectedResult != "Done" || two.Priority != "medium" {

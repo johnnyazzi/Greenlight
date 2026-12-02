@@ -98,6 +98,28 @@ curl -X POST $GL/api/v1/runs/42/results -H "Authorization: Bearer $GREENLIGHT_TO
 
 Case fields: `title` (required), `section_id`, `preconditions`, `steps` (`[{content, expected}]`), `expected_result`, `priority` (`low|medium|high|critical`), `type` (`functional|regression|smoke|acceptance|integration|performance|security|usability|other`), `tags` (string array), `refs`, `estimate`, `is_automated`.
 
+### Custom fields
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/projects/{id}/fields` | Field definitions, in display order |
+| POST | `/projects/{id}/fields` | lead · `{name, type, options?, description?, is_required?}`. `type` is `text`, `long_text`, `number`, `checkbox`, `date`, `dropdown`, `multi_select` or `url`. The returned `key` is derived from the name and never changes. |
+| PATCH | `/fields/{id}` | lead · `{name?, description?, options?, is_required?, sort_order?}` (type and key are fixed) |
+| DELETE | `/fields/{id}` | lead · also deletes the field's values on every case |
+
+Cases carry `custom_fields: {"<key>": value}`. Value types: text, long_text, url and date are strings (`"2026-12-31"`); number is a number; checkbox is `true`/`false`; dropdown is one option; multi_select is a list of options. Option matching ignores case. When creating or updating a case, send only the keys you want to change; `null` clears a value. Required fields must be set on new cases and cannot be cleared, but older cases without a value can still be edited.
+
+Filter cases with `cf_<key>=value`: exact for dropdown, multi_select (contains), number and date; `true`/`false` for checkbox; substring for text. `cf_<key>=none` finds cases with no value.
+
+### Shared steps
+| Method | Path | Notes |
+|---|---|---|
+| GET/POST | `/projects/{id}/shared-steps` | POST `{title, description?, steps}` (tester) |
+| GET | `/shared-steps/{id}` | Includes `cases` that use it |
+| PATCH | `/shared-steps/{id}` | `{title?, description?, steps?}`: every case using it changes |
+| DELETE | `/shared-steps/{id}` | lead · cases that used it keep a plain copy of the steps |
+
+To use shared steps in a case, put a placeholder in its `steps`: `{"shared_step_id": 7}`. Reading a case returns the placeholder with `shared_title` and `shared_steps` filled in. Tests (`GET /tests/{id}`), frozen runs, CSV export and Jira issues use the flattened list; each step that came from a shared set carries `shared_step_id` and `shared_title`.
+
 ### Milestones & plans
 | Method | Path | Notes |
 |---|---|---|

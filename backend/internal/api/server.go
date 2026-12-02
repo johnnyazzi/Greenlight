@@ -88,6 +88,17 @@ func (s *Server) Router() http.Handler {
 			r.Get("/cases/{id}/history", s.wrap(s.caseHistory))
 			r.Get("/cases/{id}/results", s.wrap(s.caseResults))
 
+			r.Get("/projects/{id}/fields", s.wrap(s.listFields))
+			r.With(s.require(auth.RoleLead)).Post("/projects/{id}/fields", s.wrap(s.createField))
+			r.With(s.require(auth.RoleLead)).Patch("/fields/{id}", s.wrap(s.updateField))
+			r.With(s.require(auth.RoleLead)).Delete("/fields/{id}", s.wrap(s.deleteField))
+
+			r.Get("/projects/{id}/shared-steps", s.wrap(s.listShared))
+			r.With(s.require(auth.RoleTester)).Post("/projects/{id}/shared-steps", s.wrap(s.createShared))
+			r.Get("/shared-steps/{id}", s.wrap(s.getShared))
+			r.With(s.require(auth.RoleTester)).Patch("/shared-steps/{id}", s.wrap(s.updateShared))
+			r.With(s.require(auth.RoleLead)).Delete("/shared-steps/{id}", s.wrap(s.deleteShared))
+
 			r.Get("/projects/{id}/milestones", s.wrap(s.listMilestones))
 			r.With(s.require(auth.RoleLead)).Post("/projects/{id}/milestones", s.wrap(s.createMilestone))
 			r.Get("/milestones/{id}", s.wrap(s.getMilestone))
@@ -281,6 +292,8 @@ type httpError struct {
 func (e httpError) Error() string { return e.msg }
 
 func badRequest(msg string) error { return httpError{400, msg} }
+
+func asHTTPError(err error, target *httpError) bool { return errors.As(err, target) }
 
 func decode(r *http.Request, v any) error {
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 5<<20))

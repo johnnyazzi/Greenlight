@@ -25,6 +25,10 @@ func TestProjectAccess(t *testing.T) {
 	lc.do("POST", fmt.Sprintf("/projects/%d/milestones", p.ID), map[string]any{"name": "M"}, 201, &ms)
 	var plan Plan
 	lc.do("POST", fmt.Sprintf("/projects/%d/plans", p.ID), map[string]any{"name": "P"}, 201, &plan)
+	var field CustomField
+	lc.do("POST", fmt.Sprintf("/projects/%d/fields", p.ID), map[string]any{"name": "F", "type": "text"}, 201, &field)
+	var shared SharedStep
+	lc.do("POST", fmt.Sprintf("/projects/%d/shared-steps", p.ID), map[string]any{"title": "S", "steps": []Step{{Content: "x"}}}, 201, &shared)
 
 	// Assigning work to a non-member is refused.
 	lc.do("POST", fmt.Sprintf("/projects/%d/runs", p.ID), map[string]any{"name": "R", "include_all": true, "assigned_to": outsider.ID}, 400, nil)
@@ -53,6 +57,7 @@ func TestProjectAccess(t *testing.T) {
 		{"GET", "/projects/%d/sections"}, {"POST", "/projects/%d/sections"}, {"GET", "/projects/%d/cases"}, {"POST", "/projects/%d/cases"},
 		{"GET", "/projects/%d/cases/export.csv"}, {"GET", "/projects/%d/milestones"}, {"GET", "/projects/%d/plans"},
 		{"GET", "/projects/%d/runs"}, {"POST", "/projects/%d/runs"},
+		{"GET", "/projects/%d/fields"}, {"GET", "/projects/%d/shared-steps"}, {"POST", "/projects/%d/shared-steps"},
 	}
 	for _, h := range hidden {
 		path := fmt.Sprintf(h.path, p.ID)
@@ -72,6 +77,7 @@ func TestProjectAccess(t *testing.T) {
 		{"GET", "/tests/%d", tests[0].ID}, {"PATCH", "/tests/%d", tests[0].ID}, {"GET", "/tests/%d/results", tests[0].ID},
 		{"POST", "/tests/%d/results", tests[0].ID},
 		{"GET", "/attachments/%d/download", att.ID}, {"DELETE", "/attachments/%d", att.ID},
+		{"GET", "/shared-steps/%d", shared.ID}, {"PATCH", "/shared-steps/%d", shared.ID},
 	}
 	body := map[string]any{"title": "x", "name": "x", "status": "passed", "case_ids": []int64{cs.ID},
 		"results": []map[string]any{{"case_id": cs.ID, "status": "passed"}}}
@@ -82,6 +88,14 @@ func TestProjectAccess(t *testing.T) {
 	oc.do("GET", fmt.Sprintf("/attachments?entity_type=result&entity_id=%d", res.ID), nil, 404, nil)
 	oc.upload("/attachments", map[string]string{"entity_type": "case", "entity_id": fmt.Sprint(cs.ID)}, "b.txt", []byte("x"), 404, nil)
 	oc.upload(fmt.Sprintf("/projects/%d/cases/import", p.ID), nil, "c.csv", []byte("Title\nx\n"), 404, nil)
+
+	// Lead-only endpoints: a lead from another project gets 404 too.
+	_, olc := e.user(t, "acc-otherlead@test.local", "lead")
+	for _, path := range []string{fmt.Sprintf("/fields/%d", field.ID), fmt.Sprintf("/shared-steps/%d", shared.ID)} {
+		olc.do("PATCH", path, map[string]any{"name": "x", "title": "x"}, 404, nil)
+		olc.do("DELETE", path, nil, 404, nil)
+	}
+	olc.do("POST", fmt.Sprintf("/projects/%d/fields", p.ID), map[string]any{"name": "G", "type": "text"}, 404, nil)
 
 	// Nothing above changed the project.
 	var c2 Case

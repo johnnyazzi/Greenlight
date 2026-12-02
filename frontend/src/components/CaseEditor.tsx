@@ -1,6 +1,8 @@
 import { useState } from 'react'
-import { api, CASE_TYPES, PRIORITIES, type Case, type Section, type Step } from '../api'
-import { ErrorBox, Modal, useSubmit } from './ui'
+import { api, CASE_TYPES, PRIORITIES, type Case, type FieldValue, type Section, type SharedStep, type Step } from '../api'
+import { FieldInput, useFields } from './fields'
+import StepsEditor from './StepsEditor'
+import { ErrorBox, Modal, useAsync, useSubmit } from './ui'
 
 /** Indented section options for <select>, in tree order. */
 export function sectionOptions(sections: Section[]) {
@@ -40,22 +42,17 @@ export default function CaseEditor({ projectId, sections, initial, defaultSectio
   const [estimate, setEstimate] = useState(initial?.estimate ?? '')
   const [automated, setAutomated] = useState(initial?.is_automated ?? false)
   const [another, setAnother] = useState(false)
+  const [custom, setCustom] = useState<Record<string, FieldValue | null>>(initial?.custom_fields ?? {})
   const { busy, error, submit } = useSubmit()
-
-  const setStep = (i: number, patch: Partial<Step>) => setSteps(steps.map((s, j) => (j === i ? { ...s, ...patch } : s)))
-  const moveStep = (i: number, d: number) => {
-    const j = i + d
-    if (j < 0 || j >= steps.length) return
-    const next = [...steps]
-    ;[next[i], next[j]] = [next[j], next[i]]
-    setSteps(next)
-  }
+  const fields = useFields(projectId)
+  const shared = useAsync(() => api.get<SharedStep[]>(`/projects/${projectId}/shared-steps`), [projectId])
 
   const save = () =>
     submit(async () => {
       const body = {
         title, section_id: sectionId ?? 0, priority, type, preconditions, steps, expected_result: expected,
         tags: tags.split(','), refs, estimate, is_automated: automated,
+        custom_fields: Object.fromEntries((fields.data ?? []).map((f) => [f.key, custom[f.key] ?? null])),
       }
       const saved = initial
         ? await api.patch<Case>(`/cases/${initial.id}`, body)
@@ -66,6 +63,7 @@ export default function CaseEditor({ projectId, sections, initial, defaultSectio
         setSteps([{ content: '', expected: '' }])
         setExpected('')
         setPreconditions('')
+        setCustom({})
       } else {
         onClose()
       }
@@ -97,22 +95,7 @@ export default function CaseEditor({ projectId, sections, initial, defaultSectio
         </div>
         <label>Preconditions<textarea value={preconditions} onChange={(e) => setPreconditions(e.target.value)} rows={2} /></label>
 
-        <fieldset className="steps">
-          <legend>Steps</legend>
-          {steps.map((s, i) => (
-            <div key={i} className="step-edit">
-              <span className="step-no">{i + 1}</span>
-              <textarea aria-label={`Step ${i + 1} action`} placeholder="Action" value={s.content} onChange={(e) => setStep(i, { content: e.target.value })} rows={2} />
-              <textarea aria-label={`Step ${i + 1} expected result`} placeholder="Expected result" value={s.expected} onChange={(e) => setStep(i, { expected: e.target.value })} rows={2} />
-              <div className="step-tools">
-                <button type="button" className="icon-btn small" onClick={() => moveStep(i, -1)} aria-label="Move step up">↑</button>
-                <button type="button" className="icon-btn small" onClick={() => moveStep(i, 1)} aria-label="Move step down">↓</button>
-                <button type="button" className="icon-btn small" onClick={() => setSteps(steps.filter((_, j) => j !== i))} aria-label="Remove step">×</button>
-              </div>
-            </div>
-          ))}
-          <button type="button" className="btn small secondary" onClick={() => setSteps([...steps, { content: '', expected: '' }])}>Add step</button>
-        </fieldset>
+        <StepsEditor steps={steps} onChange={setSteps} shared={shared.data ?? undefined} />
 
         <label>Overall expected result<textarea value={expected} onChange={(e) => setExpected(e.target.value)} rows={2} /></label>
         <div className="form-row">
@@ -120,6 +103,13 @@ export default function CaseEditor({ projectId, sections, initial, defaultSectio
           <label>References<input value={refs} onChange={(e) => setRefs(e.target.value)} placeholder="Requirement or story IDs, e.g. WEB-101" /></label>
         </div>
         <label className="check"><input type="checkbox" checked={automated} onChange={(e) => setAutomated(e.target.checked)} /> Automated</label>
+        {fields.data && fields.data.length > 0 && (
+          <div className="custom-fields">
+            {fields.data.map((f) => (
+              <FieldInput key={f.id} field={f} value={custom[f.key] ?? undefined} onChange={(v) => setCustom({ ...custom, [f.key]: v })} />
+            ))}
+          </div>
+        )}
         <div className="form-actions">
           {!initial && <label className="check"><input type="checkbox" checked={another} onChange={(e) => setAnother(e.target.checked)} /> Add another after saving</label>}
           <span className="spacer" />

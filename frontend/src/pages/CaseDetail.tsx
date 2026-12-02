@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, can, fmtDateTime, type AuditEntry, type Case, type Result, type Section } from '../api'
 import { useAuth } from '../auth'
 import CaseEditor from '../components/CaseEditor'
+import { FieldList, StepsTable, useFields } from '../components/fields'
 import { Attachments, DefectLinks, ErrorBox, Loading, PageHeader, StatusBadge, useAsync } from '../components/ui'
 
 export default function CaseDetailPage() {
@@ -12,6 +13,7 @@ export default function CaseDetailPage() {
   const canWrite = can(user, 'tester')
   const kase = useAsync(() => api.get<Case>(`/cases/${cid}`), [cid])
   const sections = useAsync(() => api.get<Section[]>(`/projects/${pid}/sections`), [pid])
+  const fields = useFields(pid)
   const [tab, setTab] = useState<'results' | 'history'>('results')
   const [editing, setEditing] = useState(false)
 
@@ -45,12 +47,7 @@ export default function CaseDetailPage() {
           {c.preconditions && <section className="card"><h3>Preconditions</h3><p className="pre">{c.preconditions}</p></section>}
           <section className="card">
             <h3>Steps</h3>
-            {c.steps.length === 0 ? <p className="muted">No steps.</p> : (
-              <table className="table steps-table">
-                <thead><tr><th>#</th><th>Action</th><th>Expected result</th></tr></thead>
-                <tbody>{c.steps.map((s, i) => <tr key={i}><td>{i + 1}</td><td className="pre">{s.content}</td><td className="pre">{s.expected}</td></tr>)}</tbody>
-              </table>
-            )}
+            {c.steps.length === 0 ? <p className="muted">No steps.</p> : <StepsTable steps={c.steps} projectId={pid} />}
             {c.expected_result && <><h3>Overall expected result</h3><p className="pre">{c.expected_result}</p></>}
           </section>
           <section className="card">
@@ -74,6 +71,7 @@ export default function CaseDetailPage() {
             <dt>References</dt><dd>{c.refs ? <DefectLinks defects={c.refs.split(/[,\s]+/).filter(Boolean)} /> : '—'}</dd>
             <dt>Tags</dt><dd>{c.tags.length ? c.tags.map((t) => <span key={t} className="tag">{t}</span>) : '—'}</dd>
             <dt>Created</dt><dd>{fmtDateTime(c.created_at)}</dd>
+            {fields.data && <FieldList fields={fields.data} values={c.custom_fields} />}
           </dl>
         </aside>
       </div>

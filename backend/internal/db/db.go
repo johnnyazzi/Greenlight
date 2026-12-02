@@ -158,6 +158,23 @@ func In[T any](vals []T) (string, []any) {
 	return "(" + strings.TrimSuffix(strings.Repeat("?, ", len(vals)), ", ") + ")", args
 }
 
+// MaxInList is the most values to put in one IN list. SQL Server allows at most
+// 2100 parameters per statement, so long lists must be split with Chunks.
+const MaxInList = 1000
+
+// Chunks splits vals into slices of at most size elements.
+func Chunks[T any](vals []T, size int) [][]T {
+	var out [][]T
+	for len(vals) > size {
+		out = append(out, vals[:size])
+		vals = vals[size:]
+	}
+	if len(vals) > 0 {
+		out = append(out, vals)
+	}
+	return out
+}
+
 // IsUniqueViolation reports whether err is a unique-constraint failure on either database.
 func IsUniqueViolation(err error) bool {
 	if err == nil {

@@ -48,6 +48,7 @@ type importCase struct {
 	Refs           string
 	Estimate       string
 	Automated      bool
+	Custom         map[int64][]string // field id -> values
 }
 
 type importIssue struct {
@@ -128,7 +129,11 @@ func (s *Server) importCases(w http.ResponseWriter, r *http.Request) error {
 
 	rep := &ImportReport{DryRun: r.FormValue("dry_run") == "true", SectionsToCreate: []string{}, IgnoredColumns: []string{},
 		Warnings: []importIssue{}, Errors: []importIssue{}, Preview: []importPreview{}}
-	cases := parseImport(hdr.Filename, data, rep)
+	fields, err := projectFields(r.Context(), s.db.Conn, pid)
+	if err != nil {
+		return err
+	}
+	cases := parseImport(hdr.Filename, data, fields, rep)
 	rep.CasesFound = len(cases)
 	if len(cases) > maxImportCases {
 		rep.fail(0, "the file has %d cases; the limit is %d per import", len(cases), maxImportCases)
@@ -182,6 +187,9 @@ func (s *Server) importCases(w http.ResponseWriter, r *http.Request) error {
 				pid, sid, c.Title, c.Preconditions, string(steps), c.ExpectedResult, c.Priority, c.Type,
 				normalizeTags(c.Tags), clip(c.Refs, 500), clip(c.Estimate, 50), c.Automated, false, u.ID, u.ID, t, t)
 			if err != nil {
+				return err
+			}
+			if err := writeCustomValues(r.Context(), tx, id, c.Custom); err != nil {
 				return err
 			}
 			if err := audit(r.Context(), tx, pid, "case", id, "created", "Imported case C"+itoa(id)+": "+c.Title, nil, u.ID); err != nil {
@@ -279,13 +287,13 @@ func (res *sectionResolver) resolve(path []string) (*int64, error) {
 
 // ---- parsing ----
 
-func parseImport(filename string, data []byte, rep *ImportReport) []importCase {
+func parseImport(filename string, data []byte, fields []CustomField, rep *ImportReport) []importCase {
 	ext := strings.ToLower(filepath.Ext(filename))
 	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
 	switch {
 	case ext == ".xml" || (ext == "" && bytes.HasPrefix(trimmed, []byte("<"))):
 		rep.Format = "testrail-xml"
-		return parseTestRailXML(data, rep)
+		return checkRequired(parseTestRailXML(data, fields, rep), fields, rep)
 	case ext == ".xlsx" || bytes.HasPrefix(data, []byte("PK\x03\x04")):
 		rep.Format = "xlsx"
 		f, err := excelize.OpenReader(bytes.NewReader(data), excelize.Options{UnzipSizeLimit: 200 << 20, UnzipXMLSizeLimit: 100 << 20})
@@ -307,7 +315,7 @@ func parseImport(filename string, data []byte, rep *ImportReport) []importCase {
 		if len(sheets) > 1 {
 			rep.warn(0, "only the first sheet (%q) was read", sheets[0])
 		}
-		return parseTable(rows, rep)
+		return checkRequired(parseTable(rows, fields, rep), fields, rep)
 	case ext == ".xls":
 		rep.fail(0, "old .xls files are not supported; save the sheet as .xlsx or CSV")
 		return nil
@@ -327,8 +335,46 @@ func parseImport(filename string, data []byte, rep *ImportReport) []importCase {
 			rep.fail(0, "could not read the CSV file: %v", err)
 			return nil
 		}
-		return parseTable(rows, rep)
+		return checkRequired(parseTable(rows, fields, rep), fields, rep)
 	}
+}
+
+// checkRequired reports cases missing a value for a required custom field.
+func checkRequired(cases []importCase, fields []CustomField, rep *ImportReport) []importCase {
+	for _, c := range cases {
+		for _, f := range fields {
+			if f.IsRequired && len(c.Custom[f.ID]) == 0 {
+				rep.fail(c.Row, "%s is required", f.Name)
+			}
+		}
+	}
+	return cases
+}
+
+// importFieldValue converts a spreadsheet cell into stored values for a custom field.
+func importFieldValue(f CustomField, cell string) ([]string, error) {
+	cell = strings.TrimSpace(cell)
+	if cell == "" {
+		return nil, nil
+	}
+	var raw []byte
+	switch f.Type {
+	case "multi_select":
+		raw, _ = json.Marshal(strings.FieldsFunc(cell, func(r rune) bool { return r == ',' || r == ';' || r == '\n' }))
+	case "checkbox":
+		raw, _ = json.Marshal(mapAutomated(cell))
+	default:
+		raw, _ = json.Marshal(cell)
+	}
+	vals, err := parseFieldValue(f, raw)
+	if err != nil {
+		var he httpError
+		if ok := asHTTPError(err, &he); ok {
+			return nil, fmt.Errorf("%s", he.msg)
+		}
+		return nil, err
+	}
+	return vals, nil
 }
 
 // sniffDelimiter picks comma, semicolon or tab from the header line (Excel in many
@@ -397,7 +443,7 @@ func normHeader(h string) string {
 	return spaces.ReplaceAllString(strings.ToLower(strings.TrimSpace(strings.TrimPrefix(h, "\ufeff"))), " ")
 }
 
-func parseTable(rows [][]string, rep *ImportReport) []importCase {
+func parseTable(rows [][]string, fields []CustomField, rep *ImportReport) []importCase {
 	h := 0
 	for h < len(rows) && strings.TrimSpace(strings.Join(rows[h], "")) == "" {
 		h++
@@ -408,7 +454,12 @@ func parseTable(rows [][]string, rep *ImportReport) []importCase {
 	}
 	cols := make([]col, len(rows[h]))
 	idx := map[col]int{}
+	customCols := map[int]CustomField{}
 	for i, name := range rows[h] {
+		if f, ok := fieldForHeader(fields, name); ok {
+			customCols[i] = f
+			continue
+		}
 		c, ok := headerAliases[normHeader(name)]
 		if !ok {
 			if strings.TrimSpace(name) != "" {
@@ -480,6 +531,20 @@ func parseTable(rows [][]string, rep *ImportReport) []importCase {
 		c.Priority = mapPriority(get(colPriority), line, rep)
 		c.Type = mapType(get(colType), line, rep)
 		c.Automated = mapAutomated(get(colAutomated))
+		c.Custom = map[int64][]string{}
+		for j, f := range customCols {
+			if j >= len(row) {
+				continue
+			}
+			vals, err := importFieldValue(f, unescapeCell(row[j]))
+			if err != nil {
+				rep.fail(line, "%v", err)
+				continue
+			}
+			if len(vals) > 0 {
+				c.Custom[f.ID] = vals
+			}
+		}
 		c.Tags = strings.FieldsFunc(get(colTags), func(r rune) bool { return r == ',' || r == ';' })
 
 		if separated {
@@ -655,7 +720,17 @@ type trCustom struct {
 	AutomationType struct {
 		Value string `xml:"value"`
 	} `xml:"automation_type"`
-	Automated string `xml:"automated"`
+	Automated string  `xml:"automated"`
+	Other     []trAny `xml:",any"`
+}
+
+// trAny is any other custom field in a TestRail export: plain text, or <value> for
+// dropdowns, or several <item><value> entries for multi-selects.
+type trAny struct {
+	XMLName xml.Name
+	Text    string   `xml:",chardata"`
+	Value   string   `xml:"value"`
+	Items   []string `xml:"item>value"`
 }
 
 type trStep struct {
@@ -663,7 +738,7 @@ type trStep struct {
 	Expected string `xml:"expected"`
 }
 
-func parseTestRailXML(data []byte, rep *ImportReport) []importCase {
+func parseTestRailXML(data []byte, fields []CustomField, rep *ImportReport) []importCase {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	// Find the root element: <suite> (suite export) or <sections> (section export).
 	var root xml.StartElement
@@ -732,6 +807,28 @@ func parseTestRailXML(data []byte, rep *ImportReport) []importCase {
 				if c.Steps == nil {
 					c.Steps = []Step{}
 				}
+				c.Custom = map[int64][]string{}
+				for _, o := range tc.Custom.Other {
+					f, ok := fieldForHeader(fields, o.XMLName.Local)
+					if !ok {
+						continue
+					}
+					cell := strings.TrimSpace(o.Text)
+					if o.Value != "" {
+						cell = o.Value
+					}
+					if len(o.Items) > 0 {
+						cell = strings.Join(o.Items, ";")
+					}
+					vals, err := importFieldValue(f, cell)
+					if err != nil {
+						rep.fail(n, "%v", err)
+						continue
+					}
+					if len(vals) > 0 {
+						c.Custom[f.ID] = vals
+					}
+				}
 				out = append(out, c)
 			}
 			walk(sec.Sections, p)
@@ -795,7 +892,26 @@ func (s *Server) exportCases(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	var cases []Case
+	for rows.Next() {
+		c, err := scanCase(rows)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		cases = append(cases, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := decorateCases(r.Context(), s.db.Conn, cases, true); err != nil {
+		return err
+	}
+	fields, err := projectFields(r.Context(), s.db.Conn, pid)
+	if err != nil {
+		return err
+	}
 	name := strings.Map(func(r rune) rune {
 		if r < 128 && (r == '-' || r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
 			return r
@@ -806,14 +922,14 @@ func (s *Server) exportCases(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-cases-%s.csv"`, name, time.Now().Format("2006-01-02")))
 	_, _ = w.Write([]byte("\ufeff")) // BOM so Excel opens UTF-8 correctly
 	cw := csv.NewWriter(w)
-	_ = cw.Write(caseCSVHeader)
-	for rows.Next() {
-		c, err := scanCase(rows)
-		if err != nil {
-			return err
-		}
+	header := append([]string{}, caseCSVHeader...)
+	for _, f := range fields {
+		header = append(header, f.Name)
+	}
+	_ = cw.Write(header)
+	for _, c := range cases {
 		var steps, exp []string
-		for i, st := range c.Steps {
+		for i, st := range flattenSteps(c.Steps) {
 			steps = append(steps, fmt.Sprintf("%d. %s", i+1, st.Content))
 			exp = append(exp, fmt.Sprintf("%d. %s", i+1, st.Expected))
 		}
@@ -821,12 +937,49 @@ func (s *Server) exportCases(w http.ResponseWriter, r *http.Request) error {
 		if c.IsAutomated {
 			auto = "yes"
 		}
-		_ = cw.Write([]string{"C" + itoa(c.ID), csvSafe(pathOf(c.SectionID)), csvSafe(c.Title), c.Priority, c.Type, csvSafe(c.Preconditions),
+		record := []string{"C" + itoa(c.ID), csvSafe(pathOf(c.SectionID)), csvSafe(c.Title), c.Priority, c.Type, csvSafe(c.Preconditions),
 			csvSafe(strings.Join(steps, "\n")), csvSafe(strings.Join(exp, "\n")), csvSafe(c.ExpectedResult),
-			strings.Join(c.Tags, ", "), csvSafe(c.Refs), csvSafe(c.Estimate), auto})
+			strings.Join(c.Tags, ", "), csvSafe(c.Refs), csvSafe(c.Estimate), auto}
+		for _, f := range fields {
+			record = append(record, csvSafe(fieldCell(c.CustomFields[f.Key])))
+		}
+		_ = cw.Write(record)
 	}
 	cw.Flush()
-	return rows.Err()
+	return nil
+}
+
+// fieldCell formats a custom value for CSV the way the importer reads it back.
+func fieldCell(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case []string:
+		return strings.Join(x, "; ")
+	case bool:
+		if x {
+			return "yes"
+		}
+		return "no"
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case string:
+		return x
+	}
+	return fmt.Sprint(v)
+}
+
+// fieldForHeader finds the custom field a column or XML element refers to: by name,
+// by key, or by TestRail's "custom_<key>" system name.
+func fieldForHeader(fields []CustomField, h string) (CustomField, bool) {
+	n := normHeader(h)
+	k := strings.TrimPrefix(n, "custom_")
+	for _, f := range fields {
+		if strings.EqualFold(f.Name, n) || f.Key == n || f.Key == k || fieldKey(f.Name, nil) == fieldKey(k, nil) {
+			return f, true
+		}
+	}
+	return CustomField{}, false
 }
 
 var caseCSVHeader = []string{"ID", "Section", "Title", "Priority", "Type", "Preconditions", "Steps", "Step Expected Results",

@@ -11,11 +11,31 @@ export interface Stats {
 }
 export interface Project { id: number; name: string; description: string; is_archived: boolean; created_at: string; case_count: number; active_runs: number }
 export interface Section { id: number; project_id: number; parent_id: number | null; name: string; description: string; sort_order: number }
-export interface Step { content: string; expected: string }
+export interface Step {
+  content: string; expected: string
+  /** Placeholder for a shared step set (in a case), or where a flattened step came from (in a test). */
+  shared_step_id?: number; shared_title?: string; shared_steps?: Step[]
+}
+export type FieldType = 'text' | 'long_text' | 'number' | 'checkbox' | 'date' | 'dropdown' | 'multi_select' | 'url'
+export type FieldValue = string | number | boolean | string[]
+export interface CustomField {
+  id: number; project_id: number; name: string; key: string; type: FieldType; description: string
+  options: string[]; is_required: boolean; sort_order: number
+}
+export interface SharedStep {
+  id: number; project_id: number; title: string; description: string; steps: Step[]; used_by: number
+  cases?: { id: number; title: string }[]; updated_by_name: string | null; created_at: string; updated_at: string
+}
+export const FIELD_TYPES: { type: FieldType; label: string }[] = [
+  { type: 'text', label: 'Text' }, { type: 'long_text', label: 'Long text' }, { type: 'number', label: 'Number' },
+  { type: 'checkbox', label: 'Checkbox' }, { type: 'date', label: 'Date' }, { type: 'dropdown', label: 'Dropdown' },
+  { type: 'multi_select', label: 'Multi-select' }, { type: 'url', label: 'Link (URL)' },
+]
 export interface Case {
   id: number; project_id: number; section_id: number | null; title: string; preconditions: string; steps: Step[]
   expected_result: string; priority: Priority; type: string; tags: string[]; refs: string; estimate: string
   is_automated: boolean; is_deleted: boolean; updated_by_name: string | null; created_at: string; updated_at: string
+  custom_fields: Record<string, FieldValue>
 }
 export type Priority = 'low' | 'medium' | 'high' | 'critical'
 export interface Milestone {
@@ -38,6 +58,7 @@ export interface Test {
   /** True when the content comes from the copy taken when the run closed. */
   frozen: boolean; case_deleted: boolean
   preconditions?: string; steps?: Step[]; expected_result?: string
+  custom_fields?: Record<string, FieldValue>
 }
 export interface Result {
   id: number; test_id: number; run_id: number; run_name: string; case_id: number; status: ResultStatus; comment: string

@@ -354,3 +354,22 @@ del { color: var(--danger); } ins { color: var(--accent); text-decoration: none;
 .preview-table .table { border: none; }
 .preview-table thead th { position: sticky; top: 0; }
 .picker-item-plain { margin: 0; padding: 5px 4px; }
+
+/* ---- custom fields & shared steps ---- */
+.custom-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0 12px; border-top: 1px solid var(--border); padding-top: 12px; margin-top: 4px; }
+.custom-fields .multi { grid-column: 1 / -1; }
+.inline-check { display: inline-flex !important; margin-right: 14px; margin-bottom: 4px; }
+.field-help { display: block; font-weight: 400; margin-top: 2px; }
+.required { color: var(--danger); }
+.dl-pair { display: contents; }
+.inline-fields { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0 0 12px; font-size: 13px; }
+.inline-fields dt { color: var(--text-2); }
+.inline-fields dd { margin: 0; }
+.steps-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.steps-actions select { width: auto; }
+.shared-block .shared-body { grid-column: 2 / 4; border: 1px dashed var(--border); border-left: 3px solid var(--focus); border-radius: 6px; padding: 8px 10px; background: var(--surface-2); }
+.shared-body ol { margin: 6px 0 0; padding-left: 22px; font-size: 13px; }
+.steps-table tbody.shared-group td { background: color-mix(in srgb, var(--focus) 5%, var(--surface)); }
+.steps-table tbody.shared-group td:first-child { box-shadow: inset 3px 0 0 var(--focus); }
+.steps-table tr.shared-head td { font-size: 12.5px; padding-top: 6px; padding-bottom: 6px; }
+.plain-list { margin: 0; padding-left: 18px; }

@@ -11,6 +11,7 @@ import {
 } from '../components/ui'
 import { CasePicker } from './Runs'
 import { useMembers } from '../components/Members'
+import { FieldList, StepsTable, useFields } from '../components/fields'
 
 export default function RunDetailPage() {
   const { pid, rid } = useParams()
@@ -125,6 +126,7 @@ function TestPanel({ testId, runOpen, canWrite, users, onClose, onChanged, onPre
 }) {
   const { config } = useAuth()
   const test = useAsync(() => api.get<Test>(`/tests/${testId}`), [testId])
+  const fields = useFields(test.data?.project_id)
   const results = useAsync(() => api.get<Result[]>(`/tests/${testId}/results`), [testId])
   const [status, setStatus] = useState<ResultStatus | null>(null)
   const [comment, setComment] = useState('')
@@ -170,12 +172,10 @@ function TestPanel({ testId, runOpen, canWrite, users, onClose, onChanged, onPre
         <div className="test-case">
           {t.frozen && <p className="muted small">Shown as it was when this run was closed. Later edits to the case are not reflected here.</p>}
           {t.preconditions && <><h4>Preconditions</h4><p className="pre">{t.preconditions}</p></>}
-          {t.steps && t.steps.length > 0 && (
-            <table className="table steps-table">
-              <thead><tr><th>#</th><th>Action</th><th>Expected</th></tr></thead>
-              <tbody>{t.steps.map((s, i) => <tr key={i}><td>{i + 1}</td><td className="pre">{s.content}</td><td className="pre">{s.expected}</td></tr>)}</tbody>
-            </table>
+          {fields.data && fields.data.length > 0 && (
+            <dl className="inline-fields"><FieldList fields={fields.data} values={t.custom_fields} /></dl>
           )}
+          {t.steps && t.steps.length > 0 && <StepsTable steps={t.steps} projectId={t.project_id} />}
           {t.expected_result && <><h4>Expected result</h4><p className="pre">{t.expected_result}</p></>}
           <Attachments entityType="case" entityId={t.case_id} canEdit={false} />
         </div>

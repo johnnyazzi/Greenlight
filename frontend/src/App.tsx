@@ -12,6 +12,8 @@ import RunDetailPage from './pages/RunDetail'
 import MilestonesPage from './pages/Milestones'
 import PlanDetailPage from './pages/PlanDetail'
 import ActivityPage from './pages/Activity'
+import SharedStepsPage from './pages/SharedSteps'
+import FieldsPage from './pages/Fields'
 import UsersPage from './pages/Users'
 import SettingsPage from './pages/Settings'
 
@@ -38,6 +40,8 @@ export default function App() {
           <Route path="milestones" element={<MilestonesPage />} />
           <Route path="plans/:planId" element={<PlanDetailPage />} />
           <Route path="activity" element={<ActivityPage />} />
+          <Route path="shared-steps" element={<SharedStepsPage />} />
+          <Route path="fields" element={<FieldsPage />} />
         </Route>
         <Route path="admin/users" element={can(user, 'admin') ? <UsersPage /> : <Navigate to="/" />} />
         <Route path="settings" element={<SettingsPage />} />
@@ -79,9 +83,11 @@ function ProjectLayout() {
         <div className="sidebar-title" title={project?.name}>{project?.name ?? '…'}</div>
         <NavLink to={base} end>Overview</NavLink>
         <NavLink to={`${base}/cases`}>Test cases</NavLink>
+        <NavLink to={`${base}/shared-steps`}>Shared steps</NavLink>
         <NavLink to={`${base}/runs`}>Test runs</NavLink>
         <NavLink to={`${base}/milestones`}>Milestones &amp; plans</NavLink>
         <NavLink to={`${base}/activity`}>Activity</NavLink>
+        <NavLink to={`${base}/fields`}>Custom fields</NavLink>
       </aside>
       <main className="content">
         <Outlet />

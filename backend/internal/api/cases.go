@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -241,6 +242,12 @@ func (s *Server) deleteSection(w http.ResponseWriter, r *http.Request) error {
 type Step struct {
 	Content  string `json:"content"`
 	Expected string `json:"expected"`
+	// SharedStepID marks a placeholder for a shared step set (in a case's own steps)
+	// or, in a flattened list, the shared set a step came from.
+	SharedStepID *int64 `json:"shared_step_id,omitempty"`
+	SharedTitle  string `json:"shared_title,omitempty"`
+	// Shared holds the expanded steps of a placeholder (read only).
+	Shared []Step `json:"shared_steps,omitempty"`
 }
 
 type Case struct {
@@ -263,6 +270,8 @@ type Case struct {
 	UpdatedByName  *string   `json:"updated_by_name"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
+	// CustomFields holds this project's custom field values, keyed by field key.
+	CustomFields map[string]any `json:"custom_fields"`
 }
 
 var (
@@ -327,7 +336,42 @@ func (s *Server) loadCase(ctx context.Context, id int64) (Case, error) {
 	if err != nil {
 		return c, err
 	}
-	return c, s.checkAccess(ctx, c.ProjectID)
+	if err := s.checkAccess(ctx, c.ProjectID); err != nil {
+		return c, err
+	}
+	list := []Case{c}
+	err = decorateCases(ctx, s.db.Conn, list, true)
+	return list[0], err
+}
+
+// decorateCases loads custom field values and, if expand is set, fills in shared steps.
+func decorateCases(ctx context.Context, c db.Conn, cases []Case, expand bool) error {
+	ids := make([]int64, len(cases))
+	var shared []int64
+	for i, x := range cases {
+		ids[i] = x.ID
+		shared = append(shared, sharedIDs(x.Steps)...)
+	}
+	custom, err := loadCustomValues(ctx, c, ids)
+	if err != nil {
+		return err
+	}
+	var m map[int64]SharedStep
+	if expand && len(shared) > 0 {
+		if m, err = sharedMap(ctx, c, shared); err != nil {
+			return err
+		}
+	}
+	for i := range cases {
+		cases[i].CustomFields = custom[cases[i].ID]
+		if cases[i].CustomFields == nil {
+			cases[i].CustomFields = map[string]any{}
+		}
+		if expand {
+			cases[i].Steps = expandSteps(cases[i].Steps, m)
+		}
+	}
+	return nil
 }
 
 // caseSummarySelect leaves out the long text fields, for pickers and big lists.
@@ -391,6 +435,21 @@ func (s *Server) caseFilter(r *http.Request, pid int64) (string, []any, error) {
 		where = append(where, "c.is_automated = ?")
 		args = append(args, v == "true")
 	}
+	for k := range q {
+		if strings.HasPrefix(k, "cf_") {
+			fields, err := projectFields(r.Context(), s.db.Conn, pid)
+			if err != nil {
+				return "", nil, err
+			}
+			cw, ca, err := customFilter(fields, q)
+			if err != nil {
+				return "", nil, err
+			}
+			where = append(where, cw...)
+			args = append(args, ca...)
+			break
+		}
+	}
 	return strings.Join(where, " AND "), args, nil
 }
 
@@ -409,8 +468,9 @@ func (s *Server) listCases(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	summary := r.URL.Query().Get("summary") == "true"
 	sel := caseSelect
-	if r.URL.Query().Get("summary") == "true" {
+	if summary {
 		sel = caseSummarySelect
 	}
 	query := sel + ` WHERE ` + where + ` ORDER BY c.section_id, c.id`
@@ -443,8 +503,15 @@ func (s *Server) listCases(w http.ResponseWriter, r *http.Request) error {
 		}
 		out = append(out, c)
 	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := decorateCases(r.Context(), s.db.Conn, out, !summary); err != nil {
+		return err
+	}
 	writeJSON(w, 200, out)
-	return rows.Err()
+	return nil
 }
 
 func (s *Server) getCase(w http.ResponseWriter, r *http.Request) error {
@@ -472,10 +539,30 @@ type caseInput struct {
 	Refs           *string   `json:"refs"`
 	Estimate       *string   `json:"estimate"`
 	IsAutomated    *bool     `json:"is_automated"`
+	// CustomFields sets values by field key; keys not sent are left unchanged, null clears.
+	CustomFields map[string]json.RawMessage `json:"custom_fields"`
 }
 
-// apply copies set fields from in onto c and validates the result.
-func (s *Server) applyCaseInput(ctx context.Context, c *Case, in caseInput) error {
+// applyCaseInput copies set fields from in onto c and validates the result. It returns
+// the custom field values to write (field id -> values).
+func (s *Server) applyCaseInput(ctx context.Context, c *Case, in caseInput, creating bool) (map[int64][]string, error) {
+	if c.CustomFields == nil {
+		c.CustomFields = map[string]any{}
+	}
+	var custom map[int64][]string
+	if len(in.CustomFields) > 0 || creating {
+		fields, err := projectFields(ctx, s.db.Conn, c.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		if custom, err = customInput(fields, in.CustomFields, c.CustomFields, creating); err != nil {
+			return nil, err
+		}
+	}
+	return custom, s.applyCaseCore(ctx, c, in)
+}
+
+func (s *Server) applyCaseCore(ctx context.Context, c *Case, in caseInput) error {
 	if in.SectionID != nil {
 		if *in.SectionID == 0 {
 			c.SectionID = nil
@@ -502,9 +589,25 @@ func (s *Server) applyCaseInput(ctx context.Context, c *Case, in caseInput) erro
 	if in.Steps != nil {
 		c.Steps = []Step{}
 		for _, st := range *in.Steps {
-			if strings.TrimSpace(st.Content) != "" || strings.TrimSpace(st.Expected) != "" {
+			if st.SharedStepID != nil || strings.TrimSpace(st.Content) != "" || strings.TrimSpace(st.Expected) != "" {
 				c.Steps = append(c.Steps, st)
 			}
+		}
+		if len(c.Steps) > 500 {
+			return badRequest("a case can have at most 500 steps")
+		}
+		// Shared step placeholders must point at this project's shared steps.
+		if ids := sharedIDs(c.Steps); len(ids) > 0 {
+			m, err := sharedMap(ctx, s.db.Conn, ids)
+			if err != nil {
+				return err
+			}
+			for _, id := range ids {
+				if sh, ok := m[id]; !ok || sh.ProjectID != c.ProjectID {
+					return badRequest(fmt.Sprintf("shared steps %d not found in this project", id))
+				}
+			}
+			c.Steps = expandSteps(storageSteps(c.Steps), m)
 		}
 	}
 	if in.ExpectedResult != nil {
@@ -550,11 +653,12 @@ func (s *Server) createCase(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	c := Case{ProjectID: pid, Priority: "medium", Type: "functional", Steps: []Step{}, Tags: []string{}}
-	if err := s.applyCaseInput(r.Context(), &c, in); err != nil {
+	custom, err := s.applyCaseInput(r.Context(), &c, in, true)
+	if err != nil {
 		return err
 	}
 	u := currentUser(r)
-	steps, _ := json.Marshal(c.Steps)
+	steps, _ := json.Marshal(storageSteps(c.Steps))
 	t := now()
 	var id int64
 	err = s.db.Tx(r.Context(), func(tx db.Conn) error {
@@ -565,6 +669,12 @@ func (s *Server) createCase(w http.ResponseWriter, r *http.Request) error {
 			pid, c.SectionID, c.Title, c.Preconditions, string(steps), c.ExpectedResult, c.Priority, c.Type,
 			normalizeTags(c.Tags), c.Refs, c.Estimate, c.IsAutomated, false, u.ID, u.ID, t, t)
 		if err != nil {
+			return err
+		}
+		if err := writeCustomValues(r.Context(), tx, id, custom); err != nil {
+			return err
+		}
+		if err := syncCaseShared(r.Context(), tx, id, c.Steps); err != nil {
 			return err
 		}
 		return audit(r.Context(), tx, pid, "case", id, "created", "Created case C"+itoa(id)+": "+c.Title, nil, u.ID)
@@ -598,7 +708,12 @@ func (s *Server) updateCase(w http.ResponseWriter, r *http.Request) error {
 	}
 	c := before
 	c.Steps = append([]Step{}, before.Steps...)
-	if err := s.applyCaseInput(r.Context(), &c, in); err != nil {
+	c.CustomFields = map[string]any{}
+	for k, v := range before.CustomFields {
+		c.CustomFields[k] = v
+	}
+	custom, err := s.applyCaseInput(r.Context(), &c, in, false)
+	if err != nil {
 		return err
 	}
 	changes := diffCase(before, c)
@@ -607,7 +722,7 @@ func (s *Server) updateCase(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	u := currentUser(r)
-	steps, _ := json.Marshal(c.Steps)
+	steps, _ := json.Marshal(storageSteps(c.Steps))
 	err = s.db.Tx(r.Context(), func(tx db.Conn) error {
 		_, err := tx.Exec(r.Context(), `UPDATE test_cases SET section_id = ?, title = ?, preconditions = ?, steps = ?,
 			expected_result = ?, priority = ?, case_type = ?, tags = ?, refs = ?, estimate = ?, is_automated = ?,
@@ -615,6 +730,12 @@ func (s *Server) updateCase(w http.ResponseWriter, r *http.Request) error {
 			c.SectionID, c.Title, c.Preconditions, string(steps), c.ExpectedResult, c.Priority, c.Type,
 			normalizeTags(c.Tags), c.Refs, c.Estimate, c.IsAutomated, u.ID, now(), id)
 		if err != nil {
+			return err
+		}
+		if err := writeCustomValues(r.Context(), tx, id, custom); err != nil {
+			return err
+		}
+		if err := syncCaseShared(r.Context(), tx, id, c.Steps); err != nil {
 			return err
 		}
 		return audit(r.Context(), tx, c.ProjectID, "case", id, "updated", "Updated case C"+itoa(id)+": "+c.Title, changes, u.ID)
@@ -645,7 +766,7 @@ func diffCase(a, b Case) map[string]change {
 	add("section_id", a.SectionID, b.SectionID)
 	add("title", a.Title, b.Title)
 	add("preconditions", a.Preconditions, b.Preconditions)
-	add("steps", a.Steps, b.Steps)
+	add("steps", storageSteps(a.Steps), storageSteps(b.Steps))
 	add("expected_result", a.ExpectedResult, b.ExpectedResult)
 	add("priority", a.Priority, b.Priority)
 	add("type", a.Type, b.Type)
@@ -653,6 +774,14 @@ func diffCase(a, b Case) map[string]change {
 	add("refs", a.Refs, b.Refs)
 	add("estimate", a.Estimate, b.Estimate)
 	add("is_automated", a.IsAutomated, b.IsAutomated)
+	for k := range a.CustomFields {
+		add("custom."+k, a.CustomFields[k], b.CustomFields[k])
+	}
+	for k := range b.CustomFields {
+		if _, ok := a.CustomFields[k]; !ok {
+			add("custom."+k, nil, b.CustomFields[k])
+		}
+	}
 	return out
 }
 

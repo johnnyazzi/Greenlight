@@ -4,6 +4,7 @@ import { api, can, CASE_TYPES, downloadFile, PRIORITIES, type Case, type Section
 import { useAuth } from '../auth'
 import CaseEditor from '../components/CaseEditor'
 import ImportCases from '../components/ImportCases'
+import { useFields } from '../components/fields'
 import { Empty, ErrorBox, Loading, Modal, PageHeader, useAsync, useSubmit } from '../components/ui'
 
 const PAGE = 200
@@ -21,6 +22,9 @@ export default function CasesPage() {
   const [priority, setPriority] = useState('')
   const [type, setType] = useState('')
   const [tag, setTag] = useState('')
+  const [cf, setCf] = useState<Record<string, string>>({})
+  const fields = useFields(pid)
+  const filterFields = (fields.data ?? []).filter((f) => f.type === 'dropdown' || f.type === 'multi_select' || f.type === 'checkbox')
   const [checked, setChecked] = useState<Set<number>>(new Set())
   const [editing, setEditing] = useState<Case | 'new' | null>(null)
   const [importing, setImporting] = useState(false)
@@ -36,6 +40,7 @@ export default function CasesPage() {
   if (priority) query.set('priority', priority)
   if (type) query.set('type', type)
   if (tag) query.set('tag', tag)
+  for (const [k, v] of Object.entries(cf)) if (v) query.set(`cf_${k}`, v)
   if (selectedSection !== 'all') {
     query.set('section_id', String(selectedSection))
     query.set('include_subsections', 'true')
@@ -141,6 +146,14 @@ export default function CasesPage() {
               {CASE_TYPES.map((t) => <option key={t}>{t}</option>)}
             </select>
             <input placeholder="Tag" value={tag} onChange={(e) => setTag(e.target.value)} aria-label="Tag" className="short" />
+            {filterFields.map((f) => (
+              <select key={f.id} value={cf[f.key] ?? ''} onChange={(e) => setCf({ ...cf, [f.key]: e.target.value })} aria-label={f.name}>
+                <option value="">{`Any ${f.name.toLowerCase()}`}</option>
+                {f.type === 'checkbox'
+                  ? <><option value="true">{f.name}: yes</option><option value="false">{f.name}: no</option></>
+                  : <>{f.options.map((o) => <option key={o} value={o}>{`${f.name}: ${o}`}</option>)}<option value="none">{`${f.name}: not set`}</option></>}
+              </select>
+            ))}
           </div>
           {!cases ? <Loading /> : visible.length === 0 ? (
             <Empty>No test cases here.{canWrite && ' Use “Add case” to write one, or “Import” to bring in a spreadsheet.'}</Empty>

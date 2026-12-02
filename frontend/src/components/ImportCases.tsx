@@ -53,7 +53,7 @@ export default function ImportCases({ projectId, sections, onClose, onImported }
         <>
           <p className="muted small">
             Import from <b>CSV</b>, <b>Excel (.xlsx)</b> or a <b>TestRail XML export</b>. Sections are written as paths like{' '}
-            <code>Accounts &gt; Sign in</code> and created if missing. Numbered steps (<code>1. …</code> on separate lines) become separate steps.{' '}
+            <code>Accounts &gt; Sign in</code> and created if missing. Numbered steps (<code>1. …</code> on separate lines) become separate steps. Columns named after a custom field fill that field.{' '}
             <button className="link small" onClick={downloadTemplate}>Download a CSV template</button>
           </p>
           <ErrorBox error={error} />
