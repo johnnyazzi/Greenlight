@@ -1,9 +1,12 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, can, CASE_TYPES, PRIORITIES, type Case, type Section } from '../api'
+import { api, can, CASE_TYPES, downloadFile, PRIORITIES, type Case, type Section } from '../api'
 import { useAuth } from '../auth'
 import CaseEditor from '../components/CaseEditor'
+import ImportCases from '../components/ImportCases'
 import { Empty, ErrorBox, Loading, Modal, PageHeader, useAsync, useSubmit } from '../components/ui'
+
+const PAGE = 200
 
 export default function CasesPage() {
   const { pid } = useParams()
@@ -20,7 +23,12 @@ export default function CasesPage() {
   const [tag, setTag] = useState('')
   const [checked, setChecked] = useState<Set<number>>(new Set())
   const [editing, setEditing] = useState<Case | 'new' | null>(null)
+  const [importing, setImporting] = useState(false)
   const [sectionForm, setSectionForm] = useState<{ section: Section | null; parent: number | null } | null>(null)
+  const [cases, setCases] = useState<Case[] | null>(null)
+  const [total, setTotal] = useState(0)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   const sections = useAsync(() => api.get<Section[]>(`/projects/${pid}/sections`), [pid])
   const query = new URLSearchParams()
@@ -28,25 +36,38 @@ export default function CasesPage() {
   if (priority) query.set('priority', priority)
   if (type) query.set('type', type)
   if (tag) query.set('tag', tag)
+  if (selectedSection !== 'all') {
+    query.set('section_id', String(selectedSection))
+    query.set('include_subsections', 'true')
+  }
   const qs = query.toString()
-  const cases = useAsync(() => api.get<Case[]>(`/projects/${pid}/cases?${qs}`), [pid, qs])
 
-  // Section subtree for the selected section so parent sections include nested cases.
-  const subtree = useMemo(() => {
-    if (selectedSection === 'all' || !sections.data) return null
-    const ids = new Set([selectedSection])
-    let grew = true
-    while (grew) {
-      grew = false
-      for (const s of sections.data) if (s.parent_id && ids.has(s.parent_id) && !ids.has(s.id)) { ids.add(s.id); grew = true }
-    }
-    return ids
-  }, [selectedSection, sections.data])
+  const load = useCallback(async (offset: number) => {
+    const res = await api.page<Case>(`/projects/${pid}/cases?${qs}&summary=true&limit=${PAGE}&offset=${offset}`)
+    setTotal(res.total)
+    setCases((prev) => (offset === 0 ? res.items : [...(prev ?? []), ...res.items]))
+  }, [pid, qs])
 
-  const visible = cases.data?.filter((c) => !subtree || (c.section_id !== null && subtree.has(c.section_id))) ?? []
+  const reload = useCallback(() => {
+    setError(null)
+    return load(0).catch((e) => setError(e.message))
+  }, [load])
+
+  useEffect(() => {
+    // Debounce typing in the search box.
+    const t = setTimeout(reload, q ? 250 : 0)
+    return () => clearTimeout(t)
+  }, [reload, q])
+
+  const loadMore = async () => {
+    setLoadingMore(true)
+    try { await load(cases?.length ?? 0) } catch (e) { setError((e as Error).message) } finally { setLoadingMore(false) }
+  }
+
+  const visible = cases ?? []
   const sectionName = new Map(sections.data?.map((s) => [s.id, s.name]))
 
-  // Group visible cases by section, preserving tree order.
+  // Group loaded cases by section, in tree order.
   const groups = useMemo(() => {
     const order = sections.data ? treeOrder(sections.data) : []
     const g = new Map<number | null, Case[]>()
@@ -66,14 +87,14 @@ export default function CasesPage() {
     if (!confirm(`Delete ${checked.size} test case(s)? Results in past runs are kept.`)) return
     for (const id of checked) await api.del(`/cases/${id}`)
     setChecked(new Set())
-    cases.reload()
+    reload()
   }
 
   return (
     <>
       <PageHeader
         title="Test cases"
-        sub={cases.data && `${cases.data.length} cases`}
+        sub={cases && `${total} case${total === 1 ? '' : 's'}${selectedSection !== 'all' || qs ? ' match' : ''}`}
         actions={
           <>
             {checked.size > 0 && canWrite && (
@@ -82,11 +103,13 @@ export default function CasesPage() {
               </button>
             )}
             {checked.size > 0 && canWrite && <button className="btn danger" onClick={deleteChecked}>Delete selected</button>}
+            <button className="btn secondary" onClick={() => downloadFile(`/projects/${pid}/cases/export.csv?${qs}`, 'test-cases.csv')}>Export CSV</button>
+            {canWrite && <button className="btn secondary" onClick={() => setImporting(true)}>Import</button>}
             {canWrite && <button className="btn" onClick={() => setEditing('new')}>Add case</button>}
           </>
         }
       />
-      <ErrorBox error={sections.error || cases.error} />
+      <ErrorBox error={sections.error || error} />
       <div className="split">
         <aside className="card tree">
           <div className="tree-head">
@@ -119,36 +142,44 @@ export default function CasesPage() {
             </select>
             <input placeholder="Tag" value={tag} onChange={(e) => setTag(e.target.value)} aria-label="Tag" className="short" />
           </div>
-          {!cases.data ? <Loading /> : visible.length === 0 ? (
-            <Empty>No test cases here.{canWrite && ' Use “Add case” to write one.'}</Empty>
+          {!cases ? <Loading /> : visible.length === 0 ? (
+            <Empty>No test cases here.{canWrite && ' Use “Add case” to write one, or “Import” to bring in a spreadsheet.'}</Empty>
           ) : (
-            <table className="table">
-              <thead>
-                <tr>
-                  <th className="chk"><input type="checkbox" aria-label="Select all" checked={allChecked} onChange={() => setChecked(allChecked ? new Set() : new Set(visible.map((c) => c.id)))} /></th>
-                  <th>ID</th><th>Title</th><th>Priority</th><th>Type</th><th>Tags</th><th>Updated</th>
-                </tr>
-              </thead>
-              {groups.map((g) => (
-                <tbody key={g.section ?? 'none'}>
-                  <tr className="group-row"><td colSpan={7}>{g.section ? sectionName.get(g.section) : 'No section'}</td></tr>
-                  {g.cases.map((c) => (
-                    <tr key={c.id}>
-                      <td className="chk"><input type="checkbox" aria-label={`Select C${c.id}`} checked={checked.has(c.id)} onChange={() => toggle(c.id)} /></td>
-                      <td className="mono">C{c.id}</td>
-                      <td>
-                        <Link to={`/projects/${pid}/cases/${c.id}`}>{c.title}</Link>
-                        {c.is_automated && <span className="badge small" title="Automated">auto</span>}
-                      </td>
-                      <td><span className={`prio prio-${c.priority}`}>{c.priority}</span></td>
-                      <td className="cap">{c.type}</td>
-                      <td>{c.tags.map((t) => <button key={t} className="tag" onClick={() => setTag(t)}>{t}</button>)}</td>
-                      <td className="muted small">{new Date(c.updated_at).toLocaleDateString()}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              ))}
-            </table>
+            <>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th className="chk"><input type="checkbox" aria-label="Select all loaded" checked={allChecked} onChange={() => setChecked(allChecked ? new Set() : new Set(visible.map((c) => c.id)))} /></th>
+                    <th>ID</th><th>Title</th><th>Priority</th><th>Type</th><th>Tags</th><th>Updated</th>
+                  </tr>
+                </thead>
+                {groups.map((g) => (
+                  <tbody key={g.section ?? 'none'}>
+                    <tr className="group-row"><td colSpan={7}>{g.section ? sectionName.get(g.section) : 'No section'}</td></tr>
+                    {g.cases.map((c) => (
+                      <tr key={c.id}>
+                        <td className="chk"><input type="checkbox" aria-label={`Select C${c.id}`} checked={checked.has(c.id)} onChange={() => toggle(c.id)} /></td>
+                        <td className="mono">C{c.id}</td>
+                        <td>
+                          <Link to={`/projects/${pid}/cases/${c.id}`}>{c.title}</Link>
+                          {c.is_automated && <span className="badge small" title="Automated">auto</span>}
+                        </td>
+                        <td><span className={`prio prio-${c.priority}`}>{c.priority}</span></td>
+                        <td className="cap">{c.type}</td>
+                        <td>{c.tags.map((t) => <button key={t} className="tag" onClick={() => setTag(t)}>{t}</button>)}</td>
+                        <td className="muted small">{new Date(c.updated_at).toLocaleDateString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                ))}
+              </table>
+              {visible.length < total && (
+                <div className="load-more">
+                  <span className="muted small">Showing {visible.length} of {total}</span>
+                  <button className="btn secondary" onClick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : `Load ${Math.min(PAGE, total - visible.length)} more`}</button>
+                </div>
+              )}
+            </>
           )}
         </section>
       </div>
@@ -160,8 +191,11 @@ export default function CasesPage() {
           initial={editing === 'new' ? null : editing}
           defaultSection={selectedSection === 'all' ? null : selectedSection}
           onClose={() => setEditing(null)}
-          onSaved={() => cases.reload()}
+          onSaved={() => reload()}
         />
+      )}
+      {importing && sections.data && (
+        <ImportCases projectId={projectId} sections={sections.data} onClose={() => setImporting(false)} onImported={() => { sections.reload(); reload() }} />
       )}
       {sectionForm && (
         <SectionForm
@@ -170,7 +204,7 @@ export default function CasesPage() {
           parent={sectionForm.parent}
           canDelete={isLead}
           onClose={() => setSectionForm(null)}
-          onSaved={() => { sections.reload(); cases.reload() }}
+          onSaved={() => { sections.reload(); reload() }}
         />
       )}
     </>

@@ -44,6 +44,12 @@ func CheckPassword(hash, pw string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) == nil
 }
 
+// dummyHash lets a sign-in for an unknown email take as long as one for a real
+// account, so response time does not reveal which emails exist.
+var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("greenlight-timing-equaliser"), bcrypt.DefaultCost)
+
+func DummyHash() string { return string(dummyHash) }
+
 const sessionTTL = 12 * time.Hour
 
 func IssueSession(secret []byte, userID int64) (string, time.Time, error) {

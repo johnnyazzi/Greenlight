@@ -25,18 +25,22 @@ import (
 const Version = "1.0.0"
 
 type Server struct {
-	cfg  config.Config
-	db   *db.DB
-	http *http.Client
+	cfg     config.Config
+	db      *db.DB
+	http    *http.Client
+	limiter *loginLimiter
 }
 
 func New(cfg config.Config, database *db.DB) *Server {
-	return &Server{cfg: cfg, db: database, http: &http.Client{Timeout: 20 * time.Second}}
+	return &Server{cfg: cfg, db: database, http: &http.Client{Timeout: 20 * time.Second}, limiter: newLoginLimiter()}
 }
 
 func (s *Server) Router() http.Handler {
 	r := chi.NewRouter()
-	r.Use(middleware.RequestID, middleware.RealIP, middleware.Logger, middleware.Recoverer)
+	if s.cfg.TrustProxy {
+		r.Use(middleware.RealIP)
+	}
+	r.Use(middleware.RequestID, middleware.Logger, middleware.Recoverer)
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +70,8 @@ func (s *Server) Router() http.Handler {
 			r.With(s.require(auth.RoleLead)).Delete("/projects/{id}", s.wrap(s.deleteProject))
 			r.Get("/projects/{id}/dashboard", s.wrap(s.projectDashboard))
 			r.Get("/projects/{id}/activity", s.wrap(s.projectActivity))
+			r.Get("/projects/{id}/members", s.wrap(s.listMembers))
+			r.With(s.require(auth.RoleLead)).Put("/projects/{id}/members", s.wrap(s.setMembers))
 
 			r.Get("/projects/{id}/sections", s.wrap(s.listSections))
 			r.With(s.require(auth.RoleTester)).Post("/projects/{id}/sections", s.wrap(s.createSection))
@@ -74,6 +80,8 @@ func (s *Server) Router() http.Handler {
 
 			r.Get("/projects/{id}/cases", s.wrap(s.listCases))
 			r.With(s.require(auth.RoleTester)).Post("/projects/{id}/cases", s.wrap(s.createCase))
+			r.With(s.require(auth.RoleTester)).Post("/projects/{id}/cases/import", s.wrap(s.importCases))
+			r.Get("/projects/{id}/cases/export.csv", s.wrap(s.exportCases))
 			r.Get("/cases/{id}", s.wrap(s.getCase))
 			r.With(s.require(auth.RoleTester)).Patch("/cases/{id}", s.wrap(s.updateCase))
 			r.With(s.require(auth.RoleTester)).Delete("/cases/{id}", s.wrap(s.deleteCase))

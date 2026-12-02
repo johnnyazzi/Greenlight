@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -173,12 +174,15 @@ func (s *Server) loadRun(ctx context.Context, id int64) (Run, error) {
 	if len(runs) == 0 {
 		return Run{}, db.ErrNotFound
 	}
-	return runs[0], nil
+	return runs[0], s.checkAccess(ctx, runs[0].ProjectID)
 }
 
 func (s *Server) listRuns(w http.ResponseWriter, r *http.Request) error {
 	pid, err := pathID(r)
 	if err != nil {
+		return err
+	}
+	if _, err := s.loadProject(r.Context(), pid); err != nil {
 		return err
 	}
 	where := []string{"r.project_id = ?"}
@@ -243,12 +247,7 @@ func (s *Server) validateRefs(ctx context.Context, projectID int64, milestoneID,
 		}
 	}
 	if userID != nil {
-		if err := s.db.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE id = ?`, *userID).Scan(&n); err != nil {
-			return err
-		}
-		if n == 0 {
-			return badRequest("assigned user not found")
-		}
+		return s.checkAssignable(ctx, projectID, *userID)
 	}
 	return nil
 }
@@ -463,6 +462,9 @@ func (s *Server) closeRun(w http.ResponseWriter, r *http.Request) error {
 		return badRequest("run is already closed")
 	}
 	err = s.db.Tx(r.Context(), func(c db.Conn) error {
+		if err := snapshotRuns(r.Context(), c, "id = ?", id); err != nil {
+			return err
+		}
 		if _, err := c.Exec(r.Context(), `UPDATE test_runs SET is_completed = ?, completed_at = ? WHERE id = ?`, true, now(), id); err != nil {
 			return err
 		}
@@ -599,6 +601,7 @@ func (s *Server) setRunCases(w http.ResponseWriter, r *http.Request) error {
 
 type Test struct {
 	ID             int64     `json:"id"`
+	ProjectID      int64     `json:"project_id"`
 	RunID          int64     `json:"run_id"`
 	CaseID         int64     `json:"case_id"`
 	Title          string    `json:"title"`
@@ -612,29 +615,118 @@ type Test struct {
 	AssignedToName *string   `json:"assigned_to_name"`
 	Status         string    `json:"status"`
 	UpdatedAt      time.Time `json:"updated_at"`
+	CaseDeleted    bool      `json:"case_deleted"`
+	// Frozen is true when the case content below comes from the snapshot taken
+	// when the run was closed, rather than the live case.
+	Frozen bool `json:"frozen"`
+	// Case content; only filled for a single test (GET /tests/{id}).
+	Preconditions  string `json:"preconditions,omitempty"`
+	Steps          []Step `json:"steps,omitempty"`
+	ExpectedResult string `json:"expected_result,omitempty"`
 }
 
-const testSelect = `SELECT t.id, t.run_id, t.case_id, c.title, c.section_id, s.name, c.priority, c.case_type, c.refs, c.is_automated,
-	t.assigned_to, u.name, t.status, t.updated_at
+// caseSnapshot is the copy of a case stored on each test when its run closes,
+// so later edits to the case do not rewrite what was actually tested.
+type caseSnapshot struct {
+	Title          string  `json:"title"`
+	SectionName    *string `json:"section_name"`
+	Priority       string  `json:"priority"`
+	Type           string  `json:"type"`
+	Refs           string  `json:"refs"`
+	IsAutomated    bool    `json:"is_automated"`
+	Preconditions  string  `json:"preconditions"`
+	Steps          []Step  `json:"steps"`
+	ExpectedResult string  `json:"expected_result"`
+}
+
+const testSelect = `SELECT t.id, r.project_id, t.run_id, t.case_id, c.title, c.section_id, s.name, c.priority, c.case_type, c.refs, c.is_automated,
+	t.assigned_to, u.name, t.status, t.updated_at, c.is_deleted, c.preconditions, c.steps, c.expected_result, t.case_snapshot
 	FROM tests t
+	JOIN test_runs r ON r.id = t.run_id
 	JOIN test_cases c ON c.id = t.case_id
 	LEFT JOIN sections s ON s.id = c.section_id
 	LEFT JOIN users u ON u.id = t.assigned_to`
 
 func scanTest(sc interface{ Scan(...any) error }) (Test, error) {
 	var t Test
-	err := sc.Scan(&t.ID, &t.RunID, &t.CaseID, &t.Title, &t.SectionID, &t.SectionName, &t.Priority, &t.Type, &t.Refs, &t.IsAutomated,
-		&t.AssignedTo, &t.AssignedToName, &t.Status, &t.UpdatedAt)
-	return t, err
+	var steps string
+	var snap *string
+	err := sc.Scan(&t.ID, &t.ProjectID, &t.RunID, &t.CaseID, &t.Title, &t.SectionID, &t.SectionName, &t.Priority, &t.Type, &t.Refs, &t.IsAutomated,
+		&t.AssignedTo, &t.AssignedToName, &t.Status, &t.UpdatedAt, &t.CaseDeleted, &t.Preconditions, &steps, &t.ExpectedResult, &snap)
+	if err != nil {
+		return t, err
+	}
+	_ = json.Unmarshal([]byte(steps), &t.Steps)
+	if snap != nil {
+		var cs caseSnapshot
+		if json.Unmarshal([]byte(*snap), &cs) == nil {
+			t.Frozen = true
+			t.Title, t.SectionName, t.Priority, t.Type, t.Refs, t.IsAutomated = cs.Title, cs.SectionName, cs.Priority, cs.Type, cs.Refs, cs.IsAutomated
+			t.Preconditions, t.Steps, t.ExpectedResult = cs.Preconditions, cs.Steps, cs.ExpectedResult
+		}
+	}
+	return t, nil
 }
 
 func (s *Server) loadTest(ctx context.Context, id int64) (Test, error) {
-	return scanTest(s.db.QueryRow(ctx, testSelect+` WHERE t.id = ?`, id))
+	t, err := scanTest(s.db.QueryRow(ctx, testSelect+` WHERE t.id = ?`, id))
+	if err != nil {
+		return t, err
+	}
+	return t, s.checkAccess(ctx, t.ProjectID)
+}
+
+// snapshotRuns stores a copy of each case on the tests of the runs matching where
+// (a condition on test_runs). Tests that already have a snapshot are left alone.
+func snapshotRuns(ctx context.Context, c db.Conn, where string, args ...any) error {
+	rows, err := c.Query(ctx, `SELECT t.id, c.title, s.name, c.priority, c.case_type, c.refs, c.is_automated,
+		c.preconditions, c.steps, c.expected_result
+		FROM tests t JOIN test_cases c ON c.id = t.case_id LEFT JOIN sections s ON s.id = c.section_id
+		WHERE t.case_snapshot IS NULL AND t.run_id IN (SELECT id FROM test_runs WHERE `+where+`)`, args...)
+	if err != nil {
+		return err
+	}
+	type pending struct {
+		id   int64
+		data string
+	}
+	var todo []pending
+	for rows.Next() {
+		var id int64
+		var cs caseSnapshot
+		var steps string
+		if err := rows.Scan(&id, &cs.Title, &cs.SectionName, &cs.Priority, &cs.Type, &cs.Refs, &cs.IsAutomated,
+			&cs.Preconditions, &steps, &cs.ExpectedResult); err != nil {
+			rows.Close()
+			return err
+		}
+		cs.Steps = []Step{}
+		_ = json.Unmarshal([]byte(steps), &cs.Steps)
+		b, err := json.Marshal(cs)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		todo = append(todo, pending{id, string(b)})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, p := range todo {
+		if _, err := c.Exec(ctx, `UPDATE tests SET case_snapshot = ? WHERE id = ?`, p.data, p.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) listTests(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r)
 	if err != nil {
+		return err
+	}
+	if _, err := s.loadRun(r.Context(), id); err != nil {
 		return err
 	}
 	where := []string{"t.run_id = ?"}
@@ -658,6 +750,7 @@ func (s *Server) listTests(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
+		t.Preconditions, t.Steps, t.ExpectedResult = "", nil, ""
 		out = append(out, t)
 	}
 	writeJSON(w, 200, out)
@@ -693,7 +786,7 @@ func (s *Server) updateTest(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	in.AssignedTo = nz(in.AssignedTo)
-	if err := s.validateRefs(r.Context(), 0, nil, nil, in.AssignedTo); err != nil {
+	if err := s.validateRefs(r.Context(), t.ProjectID, nil, nil, in.AssignedTo); err != nil {
 		return err
 	}
 	if _, err := s.db.Exec(r.Context(), `UPDATE tests SET assigned_to = ? WHERE id = ?`, in.AssignedTo, t.ID); err != nil {
@@ -754,6 +847,9 @@ func (s *Server) queryResults(ctx context.Context, where string, args ...any) ([
 func (s *Server) listResults(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r)
 	if err != nil {
+		return err
+	}
+	if _, err := s.loadTest(r.Context(), id); err != nil {
 		return err
 	}
 	out, err := s.queryResults(r.Context(), "x.test_id = ?", id)
@@ -956,7 +1052,7 @@ func (s *Server) exportRunCSV(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	rows, err := s.db.Query(r.Context(), `SELECT t.id, t.case_id, c.title, s.name, c.priority, c.case_type, c.refs, t.status, u.name,
-		x.comment, x.defects, x.version, x.elapsed, xu.name, x.created_at
+		x.comment, x.defects, x.version, x.elapsed, xu.name, x.created_at, t.case_snapshot
 		FROM tests t
 		JOIN test_cases c ON c.id = t.case_id
 		LEFT JOIN sections s ON s.id = c.section_id
@@ -985,9 +1081,16 @@ func (s *Server) exportRunCSV(w http.ResponseWriter, r *http.Request) error {
 		var title, prio, typ, refs, status string
 		var section, assignee, comment, defects, version, elapsed, testedBy *string
 		var testedAt *time.Time
+		var snap *string
 		if err := rows.Scan(&tid, &cid, &title, &section, &prio, &typ, &refs, &status, &assignee,
-			&comment, &defects, &version, &elapsed, &testedBy, &testedAt); err != nil {
+			&comment, &defects, &version, &elapsed, &testedBy, &testedAt, &snap); err != nil {
 			return err
+		}
+		if snap != nil {
+			var cs caseSnapshot
+			if json.Unmarshal([]byte(*snap), &cs) == nil {
+				title, section, prio, typ, refs = cs.Title, cs.SectionName, cs.Priority, cs.Type, cs.Refs
+			}
 		}
 		at := ""
 		if testedAt != nil {

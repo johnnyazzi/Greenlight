@@ -10,11 +10,12 @@ Greenlight is a self-hosted test case management system for QA teams. You use it
 
 | Area | What you get |
 |---|---|
-| **Test case management** | Projects, nested sections, and cases with preconditions, ordered steps (action + expected result), priority, type, tags, references, estimates and an automated flag. You can search and filter by text, priority, type and tag. |
-| **Test runs & execution** | Create a run from all cases or a hand-picked set, and assign it to a tester. Record Passed / Failed / Blocked / Retest / Skipped results with a comment, version, elapsed time and defects. Previous / next navigation and "Save & next" speed up execution. You can change a run's cases while it is open; closed runs are read-only. |
+| **Test case management** | Projects, nested sections, and cases with preconditions, ordered steps (action + expected result), priority, type, tags, references, estimates and an automated flag. You can search and filter by text, priority, type and tag. Large repositories load in pages. |
+| **Import & export** | Import cases from **CSV**, **Excel (.xlsx)** or a **TestRail XML export**, with a preview step that shows errors and warnings before anything is written. Missing sections are created from paths like `Accounts > Sign in`. Export any filtered set of cases to CSV in the same layout, so files round-trip. |
+| **Test runs & execution** | Create a run from all cases or a hand-picked set, and assign it to a tester. Record Passed / Failed / Blocked / Retest / Skipped results with a comment, version, elapsed time and defects. Previous / next navigation and "Save & next" speed up execution. You can change a run's cases while it is open. Closing a run makes it read-only and **freezes a copy of each case**, so later edits don't rewrite what was tested. |
 | **Milestones & test plans** | Milestones (releases or sprints) have due dates and an overdue flag. Test plans group several runs, for example one per browser. Progress rolls up from runs to plans to milestones. |
 | **Dashboards & reports** | Each project has a dashboard: KPI tiles, combined status of active runs, results per day (stacked chart with a table view), results per tester, active runs, open milestones, and cases by priority. Any run exports to CSV. |
-| **Users, roles & login** | Email and password sign-in with four roles: **viewer** (read only), **tester** (write cases, run tests), **lead** (manage projects, plans, milestones and deletions), **admin** (manage users). |
+| **Users, roles & access** | Email and password sign-in with four roles: **viewer** (read only), **tester** (write cases, run tests), **lead** (manage projects, plans, milestones, members and deletions), **admin** (manage users, see every project). Each project has a **member list**: only members can see it or be assigned its work. Repeated failed sign-ins are locked out for 15 minutes. |
 | **Defect links (Jira)** | Defect IDs on results become Jira links. With API credentials set, **Push to Jira** files a bug pre-filled with the case steps and adds its key to the result. |
 | **Attachments & history** | You can attach files (screenshots, logs) to cases, results and runs. Every case keeps a field-by-field change history, every project has an activity log, and each case lists its results from every run. |
 | **REST API for automation** | Personal API tokens let CI post results in bulk by case ID (`add_missing` adds new cases to the run automatically). See [docs/API.md](docs/API.md). |
@@ -37,7 +38,9 @@ Or with SQL Server:
 docker compose --profile sqlserver up -d --build
 ```
 
-Open http://localhost:8080 and sign in with `GREENLIGHT_ADMIN_EMAIL` / `GREENLIGHT_ADMIN_PASSWORD`. Then add your team under **Users**.
+Open http://localhost:8080 and sign in with `GREENLIGHT_ADMIN_EMAIL` / `GREENLIGHT_ADMIN_PASSWORD`. Add your team under **Users**, then add people to each project with the **Members** button. Only admins see projects they haven't been added to.
+
+To move cases over from another tool, open **Test cases → Import**. A CSV template is linked in that dialog.
 
 To try it with sample data (a "Web Shop" project with cases, runs and results):
 
@@ -66,6 +69,7 @@ URL-encode special characters in passwords (for example `!` becomes `%21`).
 | `GREENLIGHT_ADMIN_EMAIL` | `admin@greenlight.local` | First admin, created only when there are no users |
 | `GREENLIGHT_ADMIN_PASSWORD` | `greenlight-admin` (with a warning) | Password for that admin |
 | `GREENLIGHT_ADDR` | `:8080` | Listen address |
+| `GREENLIGHT_TRUST_PROXY` | `false` | Set to `true` only behind a reverse proxy (nginx, a load balancer) that sets `X-Forwarded-For`. The client IP is then read from that header for sign-in throttling. |
 | `GREENLIGHT_DATA_DIR` | `./data` | Where attachments are stored. Back this up along with the database. |
 | `GREENLIGHT_STATIC_DIR` | — | Folder with the built web UI (`frontend/dist`) |
 | `JIRA_BASE_URL` | — | e.g. `https://yourco.atlassian.net`. Turns defect keys into links. |
@@ -100,6 +104,12 @@ cd backend
 GREENLIGHT_TEST_DB_DRIVER=postgres GREENLIGHT_TEST_DATABASE_URL="postgres://postgres:postgres@localhost:5432/gl_test?sslmode=disable" go test ./...
 GREENLIGHT_TEST_DB_DRIVER=sqlserver GREENLIGHT_TEST_DATABASE_URL="sqlserver://sa:Pass%21word1@localhost:1433?database=gl_test" go test ./...
 ```
+
+## Security notes
+
+- **Project access** is enforced on the server for every endpoint. Requests for a project you are not a member of get `404`, so project ids are not revealed.
+- **Sign-in throttling:** after 5 failed attempts for one email (or 30 from one IP) within 15 minutes, further attempts get `429` until the window passes. Unknown emails are throttled and timed the same as real ones, so the response doesn't reveal which accounts exist. The counters are in memory, so they reset on restart and are per server if you run several.
+- **Upgrading from 1.0:** migration `002` gives every existing user access to every existing project, so nobody loses access on upgrade. Trim the member lists afterwards. Runs closed before the upgrade have no frozen copy; they still show the live case.
 
 ## How the two databases are supported
 

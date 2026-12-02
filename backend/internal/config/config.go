@@ -22,6 +22,9 @@ type Config struct {
 	StaticDir string
 	// MaxUploadMB caps the size of a single attachment.
 	MaxUploadMB int64
+	// TrustProxy uses X-Forwarded-For / X-Real-IP as the client address. Only enable
+	// it behind a reverse proxy that sets those headers, or clients can spoof their IP.
+	TrustProxy bool
 
 	// Bootstrap admin, created only when the users table is empty.
 	AdminEmail    string
@@ -54,6 +57,7 @@ func Load() (Config, error) {
 		AdminEmail:    env("GREENLIGHT_ADMIN_EMAIL", "admin@greenlight.local"),
 		AdminPassword: os.Getenv("GREENLIGHT_ADMIN_PASSWORD"),
 		MaxUploadMB:   25,
+		TrustProxy:    os.Getenv("GREENLIGHT_TRUST_PROXY") == "true",
 		Jira: JiraConfig{
 			BaseURL:    strings.TrimRight(os.Getenv("JIRA_BASE_URL"), "/"),
 			Email:      os.Getenv("JIRA_EMAIL"),

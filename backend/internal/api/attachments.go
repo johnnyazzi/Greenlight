@@ -54,7 +54,7 @@ func (s *Server) entityProject(ctx context.Context, entityType string, id int64)
 	if err := s.db.QueryRow(ctx, q, id).Scan(&pid); err != nil {
 		return 0, httpError{404, entityType + " not found"}
 	}
-	return pid, nil
+	return pid, s.checkAccess(ctx, pid)
 }
 
 const attachmentSelect = `SELECT a.id, a.project_id, a.entity_type, a.entity_id, a.filename, a.content_type, a.size_bytes,
@@ -72,6 +72,9 @@ func (s *Server) listAttachments(w http.ResponseWriter, r *http.Request) error {
 	eid := queryInt(r, "entity_id")
 	if !oneOf(et, attachmentEntities) || eid == nil {
 		return badRequest("entity_type and entity_id are required")
+	}
+	if _, err := s.entityProject(r.Context(), et, *eid); err != nil {
+		return err
 	}
 	rows, err := s.db.Query(r.Context(), attachmentSelect+` WHERE a.entity_type = ? AND a.entity_id = ? ORDER BY a.created_at`, et, *eid)
 	if err != nil {
@@ -163,6 +166,9 @@ func (s *Server) downloadAttachment(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
+	if err := s.checkAccess(r.Context(), a.ProjectID); err != nil {
+		return err
+	}
 	f, err := os.Open(filepath.Join(s.attachmentDir(), a.storageKey))
 	if err != nil {
 		return httpError{404, "file is missing from storage"}
@@ -188,6 +194,9 @@ func (s *Server) deleteAttachment(w http.ResponseWriter, r *http.Request) error 
 	}
 	a, err := scanAttachment(s.db.QueryRow(r.Context(), attachmentSelect+` WHERE a.id = ?`, id))
 	if err != nil {
+		return err
+	}
+	if err := s.checkAccess(r.Context(), a.ProjectID); err != nil {
 		return err
 	}
 	if _, err := s.db.Exec(r.Context(), `DELETE FROM attachments WHERE id = ?`, id); err != nil {

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   api, can, downloadFile, fmtDateTime, RESULT_STATUSES,
-  type Case, type Milestone, type Result, type ResultStatus, type Run, type Status, type Test, type User,
+  type Milestone, type Result, type ResultStatus, type Run, type Status, type Test, type User,
 } from '../api'
 import { useAuth } from '../auth'
 import {
@@ -10,6 +10,7 @@ import {
   STATUS_ICON, STATUS_LABEL, StatusBadge, StatusBar, useAsync, useSubmit,
 } from '../components/ui'
 import { CasePicker } from './Runs'
+import { useMembers } from '../components/Members'
 
 export default function RunDetailPage() {
   const { pid, rid } = useParams()
@@ -18,7 +19,7 @@ export default function RunDetailPage() {
   const canWrite = can(user, 'tester')
   const run = useAsync(() => api.get<Run>(`/runs/${rid}`), [rid])
   const tests = useAsync(() => api.get<Test[]>(`/runs/${rid}/tests`), [rid])
-  const users = useAsync(() => api.get<User[]>('/users'), [])
+  const users = useMembers(pid)
   const [statusFilter, setStatusFilter] = useState<Status | ''>('')
   const [mine, setMine] = useState(false)
   const [openTest, setOpenTest] = useState<number | null>(null)
@@ -124,7 +125,6 @@ function TestPanel({ testId, runOpen, canWrite, users, onClose, onChanged, onPre
 }) {
   const { config } = useAuth()
   const test = useAsync(() => api.get<Test>(`/tests/${testId}`), [testId])
-  const kase = useAsync(async () => (test.data ? api.get<Case>(`/cases/${test.data.case_id}`) : null), [test.data?.case_id])
   const results = useAsync(() => api.get<Result[]>(`/tests/${testId}/results`), [testId])
   const [status, setStatus] = useState<ResultStatus | null>(null)
   const [comment, setComment] = useState('')
@@ -138,7 +138,6 @@ function TestPanel({ testId, runOpen, canWrite, users, onClose, onChanged, onPre
   useEffect(() => { if (test.data) setAssignee(test.data.assigned_to) }, [test.data])
 
   const t = test.data
-  const c = kase.data
   const save = () =>
     submit(async () => {
       if (!status) throw new Error('Choose a status')
@@ -162,20 +161,23 @@ function TestPanel({ testId, runOpen, canWrite, users, onClose, onChanged, onPre
       <div className="panel-nav">
         <button className="btn small secondary" disabled={!onPrev} onClick={onPrev}>← Previous</button>
         {t && <StatusBadge status={t.status} />}
-        {t && <Link to={`/projects/${c?.project_id ?? ''}/cases/${t.case_id}`} className="small">Open case C{t.case_id}</Link>}
+        {t && (t.case_deleted
+          ? <span className="small muted">Case C{t.case_id} was deleted</span>
+          : <Link to={`/projects/${t.project_id}/cases/${t.case_id}`} className="small">Open case C{t.case_id}</Link>)}
         <button className="btn small secondary" disabled={!onNext} onClick={onNext}>Next →</button>
       </div>
-      {!c ? <Loading /> : (
+      {!t ? <Loading /> : (
         <div className="test-case">
-          {c.preconditions && <><h4>Preconditions</h4><p className="pre">{c.preconditions}</p></>}
-          {c.steps.length > 0 && (
+          {t.frozen && <p className="muted small">Shown as it was when this run was closed. Later edits to the case are not reflected here.</p>}
+          {t.preconditions && <><h4>Preconditions</h4><p className="pre">{t.preconditions}</p></>}
+          {t.steps && t.steps.length > 0 && (
             <table className="table steps-table">
               <thead><tr><th>#</th><th>Action</th><th>Expected</th></tr></thead>
-              <tbody>{c.steps.map((s, i) => <tr key={i}><td>{i + 1}</td><td className="pre">{s.content}</td><td className="pre">{s.expected}</td></tr>)}</tbody>
+              <tbody>{t.steps.map((s, i) => <tr key={i}><td>{i + 1}</td><td className="pre">{s.content}</td><td className="pre">{s.expected}</td></tr>)}</tbody>
             </table>
           )}
-          {c.expected_result && <><h4>Expected result</h4><p className="pre">{c.expected_result}</p></>}
-          <Attachments entityType="case" entityId={c.id} canEdit={false} />
+          {t.expected_result && <><h4>Expected result</h4><p className="pre">{t.expected_result}</p></>}
+          <Attachments entityType="case" entityId={t.case_id} canEdit={false} />
         </div>
       )}
 

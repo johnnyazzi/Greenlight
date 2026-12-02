@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, can, fmtDate, type Case, type Milestone, type Plan, type Run, type Section, type User } from '../api'
+import { api, can, fmtDate, type Case, type Milestone, type Plan, type Run, type Section } from '../api'
 import { useAuth } from '../auth'
 import { sectionOptions } from '../components/CaseEditor'
+import { useMembers } from '../components/Members'
 import { Empty, ErrorBox, Loading, Modal, PageHeader, ProgressSummary, StatusBar, useAsync, useSubmit } from '../components/ui'
 
 export default function RunsPage() {
@@ -82,7 +83,7 @@ export function RunForm({ projectId, planId, preselected, onClose, onCreated }: 
 
   const milestones = useAsync(() => api.get<Milestone[]>(`/projects/${projectId}/milestones`), [projectId])
   const plans = useAsync(() => api.get<Plan[]>(`/projects/${projectId}/plans`), [projectId])
-  const users = useAsync(() => api.get<User[]>('/users'), [])
+  const users = useMembers(projectId)
 
   const save = () =>
     submit(async () => {
@@ -142,7 +143,7 @@ export function RunForm({ projectId, planId, preselected, onClose, onCreated }: 
 
 /** Case checklist grouped by section, with per-section select-all. */
 export function CasePicker({ projectId, selected, onChange }: { projectId: number; selected: Set<number>; onChange: (s: Set<number>) => void }) {
-  const cases = useAsync(() => api.get<Case[]>(`/projects/${projectId}/cases`), [projectId])
+  const cases = useAsync(() => api.get<Case[]>(`/projects/${projectId}/cases?summary=true`), [projectId])
   const sections = useAsync(() => api.get<Section[]>(`/projects/${projectId}/sections`), [projectId])
   const [filter, setFilter] = useState('')
 

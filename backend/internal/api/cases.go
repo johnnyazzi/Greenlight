@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,12 +28,18 @@ func (s *Server) loadSection(ctx context.Context, id int64) (Section, error) {
 	var x Section
 	err := s.db.QueryRow(ctx, `SELECT id, project_id, parent_id, name, description, sort_order, created_at FROM sections WHERE id = ?`, id).
 		Scan(&x.ID, &x.ProjectID, &x.ParentID, &x.Name, &x.Description, &x.SortOrder, &x.CreatedAt)
-	return x, err
+	if err != nil {
+		return x, err
+	}
+	return x, s.checkAccess(ctx, x.ProjectID)
 }
 
 func (s *Server) listSections(w http.ResponseWriter, r *http.Request) error {
 	pid, err := pathID(r)
 	if err != nil {
+		return err
+	}
+	if _, err := s.loadProject(r.Context(), pid); err != nil {
 		return err
 	}
 	rows, err := s.db.Query(r.Context(), `SELECT id, project_id, parent_id, name, description, sort_order, created_at
@@ -316,20 +323,52 @@ func normalizeTags(tags []string) string {
 }
 
 func (s *Server) loadCase(ctx context.Context, id int64) (Case, error) {
-	return scanCase(s.db.QueryRow(ctx, caseSelect+` WHERE c.id = ?`, id))
+	c, err := scanCase(s.db.QueryRow(ctx, caseSelect+` WHERE c.id = ?`, id))
+	if err != nil {
+		return c, err
+	}
+	return c, s.checkAccess(ctx, c.ProjectID)
 }
 
-func (s *Server) listCases(w http.ResponseWriter, r *http.Request) error {
-	pid, err := pathID(r)
-	if err != nil {
-		return err
-	}
+// caseSummarySelect leaves out the long text fields, for pickers and big lists.
+var caseSummarySelect = strings.Replace(caseSelect, "c.preconditions, c.steps, c.expected_result", "'', '[]', ''", 1)
+
+// caseFilter builds the WHERE clause for listing a project's cases from query parameters:
+// section_id (with include_subsections=true for the whole subtree; "none" for no section),
+// q, priority, type, tag and automated.
+func (s *Server) caseFilter(r *http.Request, pid int64) (string, []any, error) {
 	q := r.URL.Query()
 	where := []string{"c.project_id = ?", "c.is_deleted = ?"}
 	args := []any{pid, false}
-	if sid := queryInt(r, "section_id"); sid != nil {
-		where = append(where, "c.section_id = ?")
-		args = append(args, *sid)
+	if v := q.Get("section_id"); v == "none" {
+		where = append(where, "c.section_id IS NULL")
+	} else if sid := queryInt(r, "section_id"); sid != nil {
+		ids := []int64{*sid}
+		if q.Get("include_subsections") == "true" {
+			rows, err := s.db.Query(r.Context(), `SELECT id, parent_id FROM sections WHERE project_id = ?`, pid)
+			if err != nil {
+				return "", nil, err
+			}
+			children := map[int64][]int64{}
+			for rows.Next() {
+				var id int64
+				var parent *int64
+				if err := rows.Scan(&id, &parent); err != nil {
+					rows.Close()
+					return "", nil, err
+				}
+				if parent != nil {
+					children[*parent] = append(children[*parent], id)
+				}
+			}
+			rows.Close()
+			for i := 0; i < len(ids); i++ {
+				ids = append(ids, children[ids[i]]...)
+			}
+		}
+		in, inArgs := db.In(ids)
+		where = append(where, "c.section_id IN "+in)
+		args = append(args, inArgs...)
 	}
 	if v := strings.TrimSpace(q.Get("q")); v != "" {
 		where = append(where, "(LOWER(c.title) LIKE ? OR LOWER(c.refs) LIKE ?)")
@@ -352,7 +391,46 @@ func (s *Server) listCases(w http.ResponseWriter, r *http.Request) error {
 		where = append(where, "c.is_automated = ?")
 		args = append(args, v == "true")
 	}
-	rows, err := s.db.Query(r.Context(), caseSelect+` WHERE `+strings.Join(where, " AND ")+` ORDER BY c.section_id, c.id`, args...)
+	return strings.Join(where, " AND "), args, nil
+}
+
+// listCases lists a project's cases. Paging: limit (1-1000) and offset; with a limit the
+// total number of matches is sent in the X-Total-Count header. summary=true leaves out
+// preconditions, steps and expected result.
+func (s *Server) listCases(w http.ResponseWriter, r *http.Request) error {
+	pid, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	if _, err := s.loadProject(r.Context(), pid); err != nil {
+		return err
+	}
+	where, args, err := s.caseFilter(r, pid)
+	if err != nil {
+		return err
+	}
+	sel := caseSelect
+	if r.URL.Query().Get("summary") == "true" {
+		sel = caseSummarySelect
+	}
+	query := sel + ` WHERE ` + where + ` ORDER BY c.section_id, c.id`
+	if limit := queryInt(r, "limit"); limit != nil {
+		if *limit < 1 || *limit > 1000 {
+			return badRequest("limit must be between 1 and 1000")
+		}
+		offset := int64(0)
+		if o := queryInt(r, "offset"); o != nil && *o > 0 {
+			offset = *o
+		}
+		var total int
+		if err := s.db.QueryRow(r.Context(), `SELECT COUNT(*) FROM test_cases c WHERE `+where, args...).Scan(&total); err != nil {
+			return err
+		}
+		w.Header().Set("X-Total-Count", strconv.Itoa(total))
+		query += ` OFFSET ? ROWS FETCH NEXT ? ROWS ONLY`
+		args = append(args, offset, *limit)
+	}
+	rows, err := s.db.Query(r.Context(), query, args...)
 	if err != nil {
 		return err
 	}
@@ -612,6 +690,9 @@ func (s *Server) caseHistory(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if _, err := s.loadCase(r.Context(), id); err != nil {
+		return err
+	}
 	out, err := s.queryAudit(r.Context(), "a.entity_type = ? AND a.entity_id = ?", 200, "case", id)
 	if err != nil {
 		return err
@@ -624,6 +705,9 @@ func (s *Server) caseHistory(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) caseResults(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r)
 	if err != nil {
+		return err
+	}
+	if _, err := s.loadCase(r.Context(), id); err != nil {
 		return err
 	}
 	out, err := s.queryResults(r.Context(), "t.case_id = ?", id)

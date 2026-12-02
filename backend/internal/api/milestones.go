@@ -85,12 +85,15 @@ func (s *Server) loadMilestone(ctx context.Context, id int64) (Milestone, error)
 	if len(ms) == 0 {
 		return Milestone{}, db.ErrNotFound
 	}
-	return ms[0], nil
+	return ms[0], s.checkAccess(ctx, ms[0].ProjectID)
 }
 
 func (s *Server) listMilestones(w http.ResponseWriter, r *http.Request) error {
 	pid, err := pathID(r)
 	if err != nil {
+		return err
+	}
+	if _, err := s.loadProject(r.Context(), pid); err != nil {
 		return err
 	}
 	ms, err := s.queryMilestones(r.Context(), "project_id = ?", pid)
@@ -315,12 +318,15 @@ func (s *Server) loadPlan(ctx context.Context, id int64) (Plan, error) {
 	if len(ps) == 0 {
 		return Plan{}, db.ErrNotFound
 	}
-	return ps[0], nil
+	return ps[0], s.checkAccess(ctx, ps[0].ProjectID)
 }
 
 func (s *Server) listPlans(w http.ResponseWriter, r *http.Request) error {
 	pid, err := pathID(r)
 	if err != nil {
+		return err
+	}
+	if _, err := s.loadProject(r.Context(), pid); err != nil {
 		return err
 	}
 	where, args := "p.project_id = ?", []any{pid}
@@ -453,6 +459,9 @@ func (s *Server) updatePlan(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 		if closing { // closing a plan closes all of its runs
+			if err := snapshotRuns(r.Context(), c, "plan_id = ? AND is_completed = ?", id, false); err != nil {
+				return err
+			}
 			if _, err := c.Exec(r.Context(), `UPDATE test_runs SET is_completed = ?, completed_at = ? WHERE plan_id = ? AND is_completed = ?`,
 				true, now(), id, false); err != nil {
 				return err

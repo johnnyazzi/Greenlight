@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/johnnyazzi/greenlight/backend/internal/auth"
 	"github.com/johnnyazzi/greenlight/backend/internal/db"
 )
 
@@ -69,6 +70,9 @@ func (s *Server) projectActivity(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if _, err := s.loadProject(r.Context(), id); err != nil {
+		return err
+	}
 	out, err := s.queryAudit(r.Context(), "a.project_id = ?", 100, id)
 	if err != nil {
 		return err
@@ -101,7 +105,12 @@ func scanProject(sc interface{ Scan(...any) error }) (Project, error) {
 }
 
 func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) error {
-	rows, err := s.db.Query(r.Context(), projectSelect+` ORDER BY p.is_archived, p.name`, false, false)
+	q, args := projectSelect, []any{false, false}
+	if u := currentUser(r); u.Role != auth.RoleAdmin {
+		q += ` WHERE p.id IN (SELECT project_id FROM project_members WHERE user_id = ?)`
+		args = append(args, u.ID)
+	}
+	rows, err := s.db.Query(r.Context(), q+` ORDER BY p.is_archived, p.name`, args...)
 	if err != nil {
 		return err
 	}
@@ -119,7 +128,11 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) loadProject(ctx context.Context, id int64) (Project, error) {
-	return scanProject(s.db.QueryRow(ctx, projectSelect+` WHERE p.id = ?`, false, false, id))
+	p, err := scanProject(s.db.QueryRow(ctx, projectSelect+` WHERE p.id = ?`, false, false, id))
+	if err != nil {
+		return p, err
+	}
+	return p, s.checkAccess(ctx, id)
 }
 
 func (s *Server) getProject(w http.ResponseWriter, r *http.Request) error {
@@ -154,6 +167,9 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) error {
 		id, err = c.InsertID(r.Context(), "projects", []string{"name", "description", "is_archived", "created_by", "created_at"},
 			name, in.Description, false, u.ID, now())
 		if err != nil {
+			return err
+		}
+		if err := addMember(r.Context(), c, id, u.ID); err != nil {
 			return err
 		}
 		return audit(r.Context(), c, id, "project", id, "created", "Created project "+name, nil, u.ID)
@@ -246,6 +262,7 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) error {
 			`DELETE FROM sections WHERE project_id = ?`,
 			`DELETE FROM milestones WHERE project_id = ?`,
 			`DELETE FROM audit_log WHERE project_id = ?`,
+			`DELETE FROM project_members WHERE project_id = ?`,
 			`DELETE FROM projects WHERE id = ?`,
 		}
 		for _, q := range stmts {

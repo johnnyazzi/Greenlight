@@ -32,9 +32,12 @@ export interface Plan {
   is_completed: boolean; completed_at: string | null; created_at: string; run_count: number; stats: Stats; runs?: Run[]
 }
 export interface Test {
-  id: number; run_id: number; case_id: number; title: string; section_id: number | null; section_name: string | null
+  id: number; project_id: number; run_id: number; case_id: number; title: string; section_id: number | null; section_name: string | null
   priority: Priority; type: string; refs: string; is_automated: boolean; assigned_to: number | null
   assigned_to_name: string | null; status: Status; updated_at: string
+  /** True when the content comes from the copy taken when the run closed. */
+  frozen: boolean; case_deleted: boolean
+  preconditions?: string; steps?: Step[]; expected_result?: string
 }
 export interface Result {
   id: number; test_id: number; run_id: number; run_name: string; case_id: number; status: ResultStatus; comment: string
@@ -56,6 +59,13 @@ export interface Dashboard {
   activity: DayActivity[]; testers: TesterActivity[]; cases_by_priority: Record<string, number>
   cases_by_type: Record<string, number>; automated_cases: number
 }
+export interface ImportIssue { row: number; message: string }
+export interface ImportReport {
+  dry_run: boolean; format: string; cases_found: number; created: number
+  sections_to_create: string[]; sections_created: number; ignored_columns: string[]
+  warnings: ImportIssue[]; errors: ImportIssue[]
+  preview: { row: number; section: string; title: string; priority: string; type: string; steps: number }[]
+}
 export interface AppConfig { version: string; db_driver: string; jira_base_url: string; jira_push_enabled: boolean; max_upload_mb: number }
 
 export const PRIORITIES: Priority[] = ['low', 'medium', 'high', 'critical']
@@ -74,6 +84,11 @@ let onUnauthorized: () => void = () => {}
 export const setUnauthorizedHandler = (fn: () => void) => { onUnauthorized = fn }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  return (await requestFull<T>(method, path, body)).data
+}
+
+/** Sends a request and returns the parsed body plus the response headers. */
+async function requestFull<T>(method: string, path: string, body?: unknown, okStatuses: number[] = []): Promise<{ data: T; headers: Headers }> {
   const headers: Record<string, string> = {}
   const token = getToken()
   if (token) headers.Authorization = `Bearer ${token}`
@@ -85,13 +100,13 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   const res = await fetch(`/api/v1${path}`, { method, headers, body: payload })
   if (res.status === 401 && path !== '/auth/login') onUnauthorized()
-  if (!res.ok) {
+  if (!res.ok && !okStatuses.includes(res.status)) {
     let msg = res.statusText
     try { msg = (await res.json()).error || msg } catch { /* not JSON */ }
     throw new ApiError(res.status, msg)
   }
-  if (res.status === 204) return undefined as T
-  return res.json()
+  if (res.status === 204) return { data: undefined as T, headers: res.headers }
+  return { data: await res.json(), headers: res.headers }
 }
 
 export const api = {
@@ -101,6 +116,13 @@ export const api = {
   put: <T>(p: string, b: unknown) => request<T>('PUT', p, b),
   del: (p: string) => request<void>('DELETE', p),
   upload: <T>(p: string, form: FormData) => request<T>('POST', p, form),
+  /** Paged list: returns items and the X-Total-Count header. */
+  page: async <T>(p: string) => {
+    const r = await requestFull<T[]>('GET', p)
+    return { items: r.data, total: Number(r.headers.get('X-Total-Count') ?? r.data.length) }
+  },
+  /** Upload whose error statuses still carry a JSON body worth showing (e.g. an import report). */
+  uploadReport: async <T>(p: string, form: FormData, okStatuses: number[]) => (await requestFull<T>('POST', p, form, okStatuses)).data,
 }
 
 /** Downloads an authenticated file (CSV export, attachment) through the browser. */

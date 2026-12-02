@@ -1,7 +1,9 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,14 +18,24 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &in); err != nil {
 		return err
 	}
+	email := strings.ToLower(strings.TrimSpace(in.Email))
+	ip := clientIP(r)
+	if wait := s.limiter.blocked(email, ip); wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		return httpError{429, fmt.Sprintf("too many failed sign-in attempts; try again in %d minute(s)", int(wait.Minutes())+1)}
+	}
 	var id int64
 	var hash string
 	var active bool
-	err := s.db.QueryRow(r.Context(), `SELECT id, password_hash, is_active FROM users WHERE email = ?`,
-		strings.ToLower(strings.TrimSpace(in.Email))).Scan(&id, &hash, &active)
-	if err != nil || !active || !auth.CheckPassword(hash, in.Password) {
+	err := s.db.QueryRow(r.Context(), `SELECT id, password_hash, is_active FROM users WHERE email = ?`, email).Scan(&id, &hash, &active)
+	if err != nil {
+		hash = auth.DummyHash() // same work as a real check
+	}
+	if pwOK := auth.CheckPassword(hash, in.Password); err != nil || !active || !pwOK {
+		s.limiter.fail(email, ip)
 		return httpError{401, "incorrect email or password"}
 	}
+	s.limiter.succeed(email)
 	token, exp, err := auth.IssueSession([]byte(s.cfg.JWTSecret), id)
 	if err != nil {
 		return err

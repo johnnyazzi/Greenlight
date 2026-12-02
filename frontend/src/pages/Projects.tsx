@@ -3,11 +3,13 @@ import { Link, useNavigate } from 'react-router-dom'
 import { api, can, type Project } from '../api'
 import { useAuth } from '../auth'
 import { Empty, ErrorBox, Loading, Modal, PageHeader, useAsync, useSubmit } from '../components/ui'
+import MembersDialog from '../components/Members'
 
 export default function ProjectsPage() {
   const { user } = useAuth()
   const { data, error, reload } = useAsync(() => api.get<Project[]>('/projects'), [])
   const [editing, setEditing] = useState<Project | 'new' | null>(null)
+  const [membersOf, setMembersOf] = useState<Project | null>(null)
   const [showArchived, setShowArchived] = useState(false)
   const isLead = can(user, 'lead')
   const visible = data?.filter((p) => showArchived || !p.is_archived)
@@ -20,7 +22,7 @@ export default function ProjectsPage() {
       />
       <ErrorBox error={error} />
       {!data ? <Loading /> : visible!.length === 0 ? (
-        <Empty>No projects yet.{isLead && ' Create one to start writing test cases.'}</Empty>
+        <Empty>{user!.role === 'admin' || isLead ? 'No projects yet.' : 'You have not been added to any projects yet. Ask a lead or admin to add you.'}{isLead && ' Create one to start writing test cases.'}</Empty>
       ) : (
         <div className="cards">
           {visible!.map((p) => (
@@ -31,7 +33,12 @@ export default function ProjectsPage() {
               <div className="small">
                 <Link to={`/projects/${p.id}/cases`}>{p.case_count} cases</Link> · <Link to={`/projects/${p.id}/runs`}>{p.active_runs} active runs</Link>
               </div>
-              {isLead && <button className="link small" onClick={() => setEditing(p)}>Edit</button>}
+              {isLead && (
+                <div className="card-actions">
+                  <button className="link small" onClick={() => setEditing(p)}>Edit</button>
+                  <button className="link small" onClick={() => setMembersOf(p)}>Members</button>
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -39,6 +46,7 @@ export default function ProjectsPage() {
       {data?.some((p) => p.is_archived) && (
         <label className="check"><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived projects</label>
       )}
+      {membersOf && <MembersDialog projectId={membersOf.id} projectName={membersOf.name} onClose={() => setMembersOf(null)} />}
       {editing && <ProjectForm project={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={reload} />}
     </main>
   )

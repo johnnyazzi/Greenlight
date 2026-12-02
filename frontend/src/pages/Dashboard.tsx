@@ -1,12 +1,16 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { api, fmtDate, PRIORITIES, type Dashboard } from '../api'
+import { api, can, fmtDate, PRIORITIES, type Dashboard } from '../api'
+import { useAuth } from '../auth'
+import MembersDialog from '../components/Members'
 import { ActivityChart, TesterChart } from '../components/charts'
 import { Empty, ErrorBox, Loading, PageHeader, ProgressSummary, StatusBar, useAsync } from '../components/ui'
 
 export default function DashboardPage() {
   const { pid } = useParams()
   const [days, setDays] = useState(14)
+  const [members, setMembers] = useState(false)
+  const { user } = useAuth()
   const { data: d, error } = useAsync(() => api.get<Dashboard>(`/projects/${pid}/dashboard?days=${days}`), [pid, days])
 
   if (error) return <ErrorBox error={error} />
@@ -19,6 +23,8 @@ export default function DashboardPage() {
         title={d.project.name}
         sub={d.project.description}
         actions={
+          <>
+          {can(user, 'lead') && <button className="btn secondary" onClick={() => setMembers(true)}>Members</button>}
           <label className="inline">
             Period
             <select value={days} onChange={(e) => setDays(Number(e.target.value))}>
@@ -28,8 +34,10 @@ export default function DashboardPage() {
               <option value={90}>Last 90 days</option>
             </select>
           </label>
+          </>
         }
       />
+      {members && <MembersDialog projectId={d.project.id} projectName={d.project.name} onClose={() => setMembers(false)} />}
 
       <div className="tiles">
         <Tile label="Test cases" value={totalCases} to={`/projects/${pid}/cases`} sub={`${d.automated_cases} automated`} />

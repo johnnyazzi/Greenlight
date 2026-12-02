@@ -15,6 +15,12 @@ curl -X POST $GL/api/v1/auth/login -H 'Content-Type: application/json' \
 # → {"token":"eyJ…","expires_at":"…","user":{…}}
 ```
 
+Too many failed sign-ins return `429` with a `Retry-After` header (5 failures per email or 30 per IP in 15 minutes).
+
+## Project access
+
+Admins can see every project. Everyone else sees only projects whose member list includes them. Asking for anything in another project returns `404`. Only members (and admins) can be assigned runs or tests.
+
 ## Roles
 
 | Role | Can do |
@@ -73,6 +79,8 @@ curl -X POST $GL/api/v1/runs/42/results -H "Authorization: Bearer $GREENLIGHT_TO
 | GET/PATCH/DELETE | `/projects/{id}` | PATCH `{name?, description?, is_archived?}`. DELETE removes everything in the project. |
 | GET | `/projects/{id}/dashboard?days=14` | Data behind the overview page |
 | GET | `/projects/{id}/activity` | Last 100 audit entries |
+| GET | `/projects/{id}/members` | Users who can see the project |
+| PUT | `/projects/{id}/members` | lead · `{user_ids}`: replaces the list. Leads cannot remove themselves. |
 
 ### Sections & cases
 | Method | Path | Notes |
@@ -80,7 +88,9 @@ curl -X POST $GL/api/v1/runs/42/results -H "Authorization: Bearer $GREENLIGHT_TO
 | GET/POST | `/projects/{id}/sections` | POST `{name, description?, parent_id?}` |
 | PATCH | `/sections/{id}` | `{name?, description?, parent_id?, move_to_root?, sort_order?}` |
 | DELETE | `/sections/{id}` | lead · also deletes subsections; their cases are soft-deleted |
-| GET | `/projects/{id}/cases` | Filters: `section_id`, `q`, `priority`, `type`, `tag`, `automated=true/false` |
+| GET | `/projects/{id}/cases` | Filters: `section_id` (`none` = no section), `include_subsections=true`, `q`, `priority`, `type`, `tag`, `automated=true/false`. Paging: `limit` (1–1000) and `offset`; the total is in the `X-Total-Count` header. `summary=true` leaves out preconditions, steps and expected result. |
+| GET | `/projects/{id}/cases/export.csv` | Same filters; CSV in the layout the importer reads |
+| POST | `/projects/{id}/cases/import` | multipart: `file` (.csv, .xlsx or TestRail .xml, 10 MB / 5000 cases), `section_id` (optional parent), `dry_run=true` to preview. Returns a report with `errors`, `warnings`, `sections_to_create` and a `preview`. Any error blocks the import (`422`); nothing is written. |
 | POST | `/projects/{id}/cases` | See case fields below |
 | GET/PATCH/DELETE | `/cases/{id}` | DELETE is a soft delete; past results are kept |
 | GET | `/cases/{id}/history` | Field-level change log |
@@ -111,6 +121,8 @@ Case fields: `title` (required), `section_id`, `preconditions`, `steps` (`[{cont
 | GET/POST | `/tests/{id}/results` | POST `{status, comment?, defects?, version?, elapsed?, assigned_to?}` |
 | POST | `/tests/{id}/jira-issue` | `{summary?, description?}` → `{key, url}` (needs Jira settings) |
 
+Tests in a closed run have `frozen: true`. Their title, steps and other case fields come from the copy taken when the run closed. `GET /tests/{id}` includes `preconditions`, `steps` and `expected_result`.
+
 Every run, plan and milestone includes `stats`: `{total, untested, passed, failed, blocked, retest, skipped, pass_rate, progress}`. The two percentages are 0–100.
 
 ### Attachments
@@ -120,3 +132,25 @@ Every run, plan and milestone includes `stats`: `{total, untested, passed, faile
 | POST | `/attachments` | multipart form: `entity_type`, `entity_id`, `file` (25 MB max) |
 | GET | `/attachments/{id}/download` | PNG/JPEG/GIF/WebP open inline; every other type downloads |
 | DELETE | `/attachments/{id}` | |
+
+## Import file format
+
+The first row holds column names; matching ignores case. Unrecognised columns are listed in the report and skipped.
+
+| Column (accepted names) | Notes |
+|---|---|
+| **Title** (Name, Test Case, Summary) | Required |
+| Section (Folder) or Section Hierarchy (Section Path) | `Accounts > Sign in`; missing sections are created |
+| Priority | low / medium / high / critical; also P0–P3, 1–4, Highest, Blocker, Major, Minor… |
+| Type | functional, regression, smoke, …; TestRail names such as "Smoke & Sanity" are mapped |
+| Preconditions | |
+| Steps | Numbered lines (`1. …`, `2. …`) become separate steps; anything else is one step |
+| Step Expected Results | Numbered to match Steps |
+| Expected Result | Overall expected result. If it is numbered and there is no Step Expected Results column, it is matched to the steps. |
+| Steps (Step) + Steps (Expected Result) | TestRail "separated steps" layout: one step per row; rows with an empty title add steps to the case above |
+| Tags (Labels) | Comma or semicolon separated |
+| References (Refs, Requirements) | |
+| Estimate | |
+| Automated (Automation Type) | yes/no; anything other than no/none/manual counts as automated |
+
+CSV may be comma-, semicolon- or tab-separated and must be UTF-8 (Excel: *Save As → CSV UTF-8*). For Excel files only the first sheet is read. TestRail XML suite and section exports are read with their full section tree, separated steps, preconditions and automation type.

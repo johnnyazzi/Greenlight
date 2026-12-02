@@ -58,7 +58,17 @@ func (c *client) do(method, path string, body any, wantStatus int, out any) {
 	}
 }
 
-func TestFullFlow(t *testing.T) {
+// testEnv is a server on a real database plus a signed-in admin client.
+type testEnv struct {
+	srv   *Server
+	base  string
+	admin *client
+}
+
+// newEnv starts a server against the test database. Tests share the database, so they
+// use their own emails and never assume ids.
+func newEnv(t *testing.T) *testEnv {
+	t.Helper()
 	driver, url := os.Getenv("GREENLIGHT_TEST_DB_DRIVER"), os.Getenv("GREENLIGHT_TEST_DATABASE_URL")
 	if driver == "" || url == "" {
 		t.Skip("set GREENLIGHT_TEST_DB_DRIVER and GREENLIGHT_TEST_DATABASE_URL to run")
@@ -67,7 +77,7 @@ func TestFullFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer database.Close()
+	t.Cleanup(func() { database.Close() })
 	ctx := context.Background()
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatal(err)
@@ -82,8 +92,80 @@ func TestFullFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(srv.Router())
-	defer ts.Close()
-	c := &client{t: t, base: ts.URL + "/api/v1"}
+	t.Cleanup(ts.Close)
+	e := &testEnv{srv: srv, base: ts.URL + "/api/v1"}
+	e.admin = e.login(t, "admin@test.local", "admin-password")
+	return e
+}
+
+func (e *testEnv) login(t *testing.T, email, password string) *client {
+	t.Helper()
+	c := &client{t: t, base: e.base}
+	var out struct {
+		Token string `json:"token"`
+	}
+	c.do("POST", "/auth/login", map[string]string{"email": email, "password": password}, 200, &out)
+	c.token = out.Token
+	return c
+}
+
+// user creates a user with the given role and returns them signed in.
+func (e *testEnv) user(t *testing.T, email, role string) (User, *client) {
+	t.Helper()
+	var u User
+	e.admin.do("POST", "/users", map[string]string{"email": email, "name": email, "role": role, "password": "password-123"}, 201, &u)
+	return u, e.login(t, email, "password-123")
+}
+
+// raw sends a request and returns the response without decoding it.
+func (c *client) raw(method, path string) (*http.Response, []byte) {
+	c.t.Helper()
+	req, _ := http.NewRequest(method, c.base+path, nil)
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, b
+}
+
+// upload posts a multipart form with one file.
+func (c *client) upload(path string, fields map[string]string, filename string, content []byte, wantStatus int, out any) {
+	c.t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		_ = mw.WriteField(k, v)
+	}
+	fw, _ := mw.CreateFormFile("file", filename)
+	_, _ = fw.Write(content)
+	mw.Close()
+	req, _ := http.NewRequest("POST", c.base+path, &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != wantStatus {
+		c.t.Fatalf("POST %s: got %d want %d: %s", path, resp.StatusCode, wantStatus, data)
+	}
+	if out != nil {
+		if err := json.Unmarshal(data, out); err != nil {
+			c.t.Fatalf("decode: %v: %s", err, data)
+		}
+	}
+}
+
+func TestFullFlow(t *testing.T) {
+	e := newEnv(t)
+	c := &client{t: t, base: e.base}
 
 	// --- auth ---
 	c.do("GET", "/projects", nil, 401, nil)
@@ -116,6 +198,10 @@ func TestFullFlow(t *testing.T) {
 	// --- project, sections, cases ---
 	var p Project
 	c.do("POST", "/projects", map[string]string{"name": "Web App", "description": "Main product"}, 201, &p)
+	tc.do("GET", fmt.Sprintf("/projects/%d", p.ID), nil, 404, nil) // not a member yet
+	var me User
+	c.do("GET", "/auth/me", nil, 200, &me)
+	c.do("PUT", fmt.Sprintf("/projects/%d/members", p.ID), map[string]any{"user_ids": []int64{me.ID, tester.ID, viewer.ID}}, 200, nil)
 	var root, child Section
 	c.do("POST", fmt.Sprintf("/projects/%d/sections", p.ID), map[string]any{"name": "Login"}, 201, &root)
 	c.do("POST", fmt.Sprintf("/projects/%d/sections", p.ID), map[string]any{"name": "SSO", "parent_id": root.ID}, 201, &child)
