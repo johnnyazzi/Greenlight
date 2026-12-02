@@ -1,0 +1,75 @@
+# Run Greenlight with the database of your choice:
+#
+#   docker compose --profile postgres up -d     # PostgreSQL
+#   docker compose --profile sqlserver up -d    # Microsoft SQL Server
+#
+# Then open http://localhost:8080. Settings come from .env (copy .env.example).
+
+x-greenlight: &greenlight
+  build: .
+  restart: unless-stopped
+  ports: ["8080:8080"]
+  volumes: ["attachments:/data"]
+  environment: &env
+    GREENLIGHT_JWT_SECRET: ${GREENLIGHT_JWT_SECRET:?set GREENLIGHT_JWT_SECRET in .env}
+    GREENLIGHT_ADMIN_EMAIL: ${GREENLIGHT_ADMIN_EMAIL:-admin@greenlight.local}
+    GREENLIGHT_ADMIN_PASSWORD: ${GREENLIGHT_ADMIN_PASSWORD:?set GREENLIGHT_ADMIN_PASSWORD in .env}
+    JIRA_BASE_URL: ${JIRA_BASE_URL:-}
+    JIRA_EMAIL: ${JIRA_EMAIL:-}
+    JIRA_API_TOKEN: ${JIRA_API_TOKEN:-}
+    JIRA_PROJECT_KEY: ${JIRA_PROJECT_KEY:-}
+
+services:
+  # ---- PostgreSQL ----
+  postgres:
+    profiles: [postgres]
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: greenlight
+      POSTGRES_USER: greenlight
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U greenlight"]
+      interval: 5s
+      retries: 20
+
+  greenlight-postgres:
+    <<: *greenlight
+    profiles: [postgres]
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      <<: *env
+      GREENLIGHT_DB_DRIVER: postgres
+      GREENLIGHT_DATABASE_URL: postgres://greenlight:${DB_PASSWORD}@postgres:5432/greenlight?sslmode=disable
+
+  # ---- Microsoft SQL Server ----
+  sqlserver:
+    profiles: [sqlserver]
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes: ["mssqldata:/var/opt/mssql"]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q \"IF DB_ID('greenlight') IS NULL CREATE DATABASE greenlight\" -b"]
+      interval: 10s
+      retries: 30
+
+  greenlight-sqlserver:
+    <<: *greenlight
+    profiles: [sqlserver]
+    depends_on:
+      sqlserver: { condition: service_healthy }
+    environment:
+      <<: *env
+      GREENLIGHT_DB_DRIVER: sqlserver
+      GREENLIGHT_DATABASE_URL: sqlserver://sa:${DB_PASSWORD}@sqlserver:1433?database=greenlight
+
+volumes:
+  pgdata:
+  mssqldata:
+  attachments:

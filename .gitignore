@@ -1,0 +1,5 @@
+.env
+data/
+*.tsbuildinfo
+node_modules/
+frontend/dist/

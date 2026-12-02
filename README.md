@@ -1,0 +1,122 @@
+# Greenlight
+
+Greenlight is a self-hosted test case management system for QA teams. You use it to write and organise test cases, run them, record results, and track release readiness.
+
+- **Backend:** Go (chi router, `database/sql`)
+- **Frontend:** React 18 + TypeScript (Vite)
+- **Database:** **PostgreSQL** or **Microsoft SQL Server**, chosen with a single setting
+
+## Features
+
+| Area | What you get |
+|---|---|
+| **Test case management** | Projects, nested sections, and cases with preconditions, ordered steps (action + expected result), priority, type, tags, references, estimates and an automated flag. You can search and filter by text, priority, type and tag. |
+| **Test runs & execution** | Create a run from all cases or a hand-picked set, and assign it to a tester. Record Passed / Failed / Blocked / Retest / Skipped results with a comment, version, elapsed time and defects. Previous / next navigation and "Save & next" speed up execution. You can change a run's cases while it is open; closed runs are read-only. |
+| **Milestones & test plans** | Milestones (releases or sprints) have due dates and an overdue flag. Test plans group several runs, for example one per browser. Progress rolls up from runs to plans to milestones. |
+| **Dashboards & reports** | Each project has a dashboard: KPI tiles, combined status of active runs, results per day (stacked chart with a table view), results per tester, active runs, open milestones, and cases by priority. Any run exports to CSV. |
+| **Users, roles & login** | Email and password sign-in with four roles: **viewer** (read only), **tester** (write cases, run tests), **lead** (manage projects, plans, milestones and deletions), **admin** (manage users). |
+| **Defect links (Jira)** | Defect IDs on results become Jira links. With API credentials set, **Push to Jira** files a bug pre-filled with the case steps and adds its key to the result. |
+| **Attachments & history** | You can attach files (screenshots, logs) to cases, results and runs. Every case keeps a field-by-field change history, every project has an activity log, and each case lists its results from every run. |
+| **REST API for automation** | Personal API tokens let CI post results in bulk by case ID (`add_missing` adds new cases to the run automatically). See [docs/API.md](docs/API.md). |
+
+## Quick start (Docker)
+
+```bash
+cp .env.example .env        # then fill in GREENLIGHT_JWT_SECRET, GREENLIGHT_ADMIN_PASSWORD, DB_PASSWORD
+```
+
+With PostgreSQL:
+
+```bash
+docker compose --profile postgres up -d --build
+```
+
+Or with SQL Server:
+
+```bash
+docker compose --profile sqlserver up -d --build
+```
+
+Open http://localhost:8080 and sign in with `GREENLIGHT_ADMIN_EMAIL` / `GREENLIGHT_ADMIN_PASSWORD`. Then add your team under **Users**.
+
+To try it with sample data (a "Web Shop" project with cases, runs and results):
+
+```bash
+python3 scripts/seed_demo.py --url http://localhost:8080 --password <admin password>
+```
+
+## Using an existing database server
+
+Greenlight creates its own tables on startup (migrations in `backend/internal/db/migrations/<driver>/`). Point it at an **empty** database:
+
+| Setting | PostgreSQL | SQL Server |
+|---|---|---|
+| `GREENLIGHT_DB_DRIVER` | `postgres` | `sqlserver` |
+| `GREENLIGHT_DATABASE_URL` | `postgres://user:pass@host:5432/greenlight?sslmode=require` | `sqlserver://user:pass@host:1433?database=greenlight` |
+
+URL-encode special characters in passwords (for example `!` becomes `%21`).
+
+### All settings
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `GREENLIGHT_DB_DRIVER` | `postgres` | `postgres` or `sqlserver` |
+| `GREENLIGHT_DATABASE_URL` | — (required) | Connection string |
+| `GREENLIGHT_JWT_SECRET` | — (required, 16+ chars) | Signs login sessions |
+| `GREENLIGHT_ADMIN_EMAIL` | `admin@greenlight.local` | First admin, created only when there are no users |
+| `GREENLIGHT_ADMIN_PASSWORD` | `greenlight-admin` (with a warning) | Password for that admin |
+| `GREENLIGHT_ADDR` | `:8080` | Listen address |
+| `GREENLIGHT_DATA_DIR` | `./data` | Where attachments are stored. Back this up along with the database. |
+| `GREENLIGHT_STATIC_DIR` | — | Folder with the built web UI (`frontend/dist`) |
+| `JIRA_BASE_URL` | — | e.g. `https://yourco.atlassian.net`. Turns defect keys into links. |
+| `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT_KEY` | — | Enable **Push to Jira** |
+| `JIRA_ISSUE_TYPE` | `Bug` | Issue type for pushed issues |
+
+## Development
+
+Backend (needs Go 1.26+ and a database):
+
+```bash
+cd backend
+export GREENLIGHT_DATABASE_URL="postgres://postgres:postgres@localhost:5432/greenlight?sslmode=disable"
+export GREENLIGHT_JWT_SECRET=dev-secret-change-me GREENLIGHT_ADMIN_PASSWORD=admin12345
+go run ./cmd/greenlight
+```
+
+Frontend (Node 20+), in another terminal. Vite proxies `/api` to `localhost:8080`:
+
+```bash
+cd frontend && npm install && npm run dev
+```
+
+Then open http://localhost:5173.
+
+### Tests
+
+The API integration test drives the whole workflow (auth, roles, cases, runs, results, attachments, API tokens, rollups, CSV, deletes) against a real, **empty** database. CI runs it on both databases.
+
+```bash
+cd backend
+GREENLIGHT_TEST_DB_DRIVER=postgres GREENLIGHT_TEST_DATABASE_URL="postgres://postgres:postgres@localhost:5432/gl_test?sslmode=disable" go test ./...
+GREENLIGHT_TEST_DB_DRIVER=sqlserver GREENLIGHT_TEST_DATABASE_URL="sqlserver://sa:Pass%21word1@localhost:1433?database=gl_test" go test ./...
+```
+
+## How the two databases are supported
+
+All queries are written once in portable SQL. The `db` package rewrites `?` placeholders to `$1` (Postgres) or `@p1` (SQL Server), and inserts use `RETURNING id` or `OUTPUT INSERTED.id` as appropriate. Pagination uses `OFFSET … FETCH`, which both databases support. Each database has its own migration folder with matching schemas. There are no `ON DELETE CASCADE` rules, because SQL Server rejects multiple cascade paths; the application deletes child rows explicitly, inside transactions.
+
+## Project layout
+
+```
+backend/
+  cmd/greenlight/          server entry point
+  internal/api/            HTTP handlers + integration test
+  internal/db/             dialect layer and migrations (postgres/, sqlserver/)
+  internal/auth/           passwords, sessions, API tokens, roles
+  internal/config/         environment settings
+frontend/src/
+  pages/                   one file per screen
+  components/              shared UI, charts, case editor
+scripts/seed_demo.py       sample data loader
+docs/API.md                REST API reference
+```
